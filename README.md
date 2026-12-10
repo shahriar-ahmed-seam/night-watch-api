@@ -56,11 +56,38 @@ Build the release from a clean checkout and run the private Night 0 gate first. 
 
 Put the loopback service behind the host's HTTPS reverse proxy. Preserve upstream JSON and HTTP status, disable caching and POST retries on `/decide`, and allow the full grader budget. Promote the verified image by digest through `NIGHT_WATCH_IMAGE`. Record the image digest and deployed commit before the freeze. See the [release and verification plan](IMPLEMENTATION_PLAN.md#9-prove-the-deployed-service-is-ready).
 
-Before submission, run the synthetic burst against the actual staging HTTPS URL. This reports client latency and checks exactly-once debits, a timed gap, and concurrent sessions.
+Before submission, run the preflight against the exact HTTPS URL from outside the VPS. It checks TLS, health and error response bodies, the official Night 0 answers under a fresh session ID, an archived duplicate, and concurrent debit and gap handling. The private fixture stays on the client. Use `--fixture` if it lives outside the default ignored directory.
 
 ```sh
-PYTHONPATH=. .venv/bin/python tests/load_endpoint.py https://your-api.example
+PYTHONPATH=. .venv/bin/python tests/preflight_endpoint.py https://your-api.example \
+  --tls-valid-through 2026-12-14T22:00:00+06:00 --report /tmp/night-watch-preflight.json
 ```
+
+The preflight exits nonzero on a failed check and records the stage in its JSON report. For development only, pass `--allow-loopback-http` with a loopback URL. To rerun only the burst, use `tests/load_endpoint.py`.
+
+## Record and submit the release
+
+GitHub CI builds the pinned image and runs the synthetic tests inside it. The
+official Night 0 file is a separate private release gate. Before making the
+repository public, run `python3 scripts/check_public_tree.py` from a full clone.
+The path check reviews Git history and tracked filenames for private contest and
+runtime files. Follow it with the team's secret and dependency review.
+
+Copy the external preflight JSON to the deployment host and run this from the
+clean checkout used to build the running Compose image.
+
+```sh
+python3 scripts/release_receipt.py https://your-api.example \
+  /tmp/night-watch-preflight.json > /tmp/night-watch-release.json
+```
+
+The receipt records the Git SHA, image ID and any registry digests, Compose
+configuration hash, and preflight checksum. It checks that the image label
+agrees with the checkout and the passing report was collected after the
+container started. Verify the host proxy routes the submission hostname to that
+container. Submit the URL, repository, deployed commit, and video through the
+organizer's form. Save their confirmation with the receipt. Use the
+[submission and freeze checklist](IMPLEMENTATION_PLAN.md#10-submit-and-preserve-the-evaluated-build) for the contest times.
 
 ## Back up and restore
 

@@ -1,4 +1,4 @@
-FROM python:3.12-alpine3.23@sha256:9a7b46da82fe49a9118e0aa7e35ac3b831aa53ad4f4ebf3e16654732bc958a62
+FROM python:3.12.16-alpine3.25@sha256:5d6f524024bca435ef0e1202bdc601fa883718491fc0a53bd139d08aeef2d419
 
 ARG VCS_REF=unknown
 LABEL org.opencontainers.image.title="Night Watch" \
@@ -10,8 +10,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 COPY requirements.lock .
-RUN python -m pip install --no-cache-dir --only-binary=:all: --no-deps -r requirements.lock \
+RUN python -m pip install --no-cache-dir --only-binary=:all: --no-deps --require-hashes -r requirements.lock \
     && python -m pip check \
+    && python -m pip uninstall --yes pip \
     && python -c 'import sqlite3; assert sqlite3.sqlite_version_info >= (3, 51, 3), sqlite3.sqlite_version' \
     && addgroup -S -g 10001 nightwatch \
     && adduser -S -D -H -u 10001 -G nightwatch nightwatch \

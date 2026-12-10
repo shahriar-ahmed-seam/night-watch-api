@@ -15,6 +15,7 @@ from urllib.request import ProxyHandler, Request, build_opener
 
 from night_watch.backup import backup
 
+from night_zero import fixture_path, replay
 from reference_nights import ReferenceLedger, check_response, generated_night
 
 
@@ -271,54 +272,50 @@ class HttpIntegration(unittest.TestCase):
         self.assertEqual(self.request(bill("freeze", 4, 1))[1]["reason_codes"], ["ACCOUNT_FROZEN"])
 
     def replay_night_zero(self, restart_after_update=False):
-        filename = os.environ.get("NIGHT_WATCH_FIXTURE")
-        fixture = Path(filename) if filename else (
-            Path(__file__).resolve().parents[1]
-            / "BYTECITY_AIHackathon_RUET_CSEFEST_2K27"
-            / "Night_Watch_Night_0.json"
-        )
-        if not fixture.is_file() and os.environ.get("NIGHT_0_REQUIRED") != "1" and not filename:
+        fixture = fixture_path()
+        if (not fixture.is_file() and os.environ.get("NIGHT_0_REQUIRED") != "1"
+            and "NIGHT_WATCH_FIXTURE" not in os.environ):
             self.skipTest("The organizer fixture is private and absent from this checkout")
-        night = json.loads(fixture.read_text())
-        deliveries = night["deliveries"]
-        by_sequence = {entry["event"]["seq"]: entry for entry in deliveries}
 
-        def check(delivery, response):
-            status, body = response
-            expected = delivery["body"].copy()
-            if "explanation" in expected:
-                expected.pop("explanation")
-                self.assertTrue(body.pop("explanation"))
-            self.assertEqual((status, body), (delivery["status"], expected))
+        def send(payload):
+            before = time.monotonic()
+            status, body = self.request(payload)
+            return status, body, time.monotonic() - before
 
-        completed_waves = set()
-        for delivery in deliveries:
-            if delivery["wave"] == "ooo":
-                block = delivery["block"]
-                if block in completed_waves:
-                    continue
-                order = night["waves"][block]["order"]
-                with ThreadPoolExecutor(max_workers=len(order)) as pool:
-                    calls = []
-                    for seq in order:
-                        entry = by_sequence[seq]
-                        calls.append((entry, pool.submit(self.request, entry["event"])))
-                        time.sleep(0.02)
-                    for entry, call in calls:
-                        check(entry, call.result())
-                completed_waves.add(block)
-                continue
-            check(delivery, self.request(delivery["event"]))
-            if restart_after_update and delivery["event"]["type"] == "RULES_UPDATE":
-                self.process.kill()
-                self.process.wait(timeout=8)
-                self.launch()
+        def restart():
+            self.process.kill()
+            self.process.wait(timeout=8)
+            self.launch()
+
+        replay(fixture, send, after_update=restart if restart_after_update else None, verify_duplicate=True)
 
     def test_official_night_zero(self):
         self.replay_night_zero()
 
     def test_official_night_zero_with_restart(self):
         self.replay_night_zero(restart_after_update=True)
+
+    def test_release_preflight_preserves_official_session_id(self):
+        fixture = fixture_path()
+        if not fixture.exists() and os.environ.get("NIGHT_0_REQUIRED") != "1":
+            self.skipTest("The private Night 0 fixture is absent")
+        report_path = Path(self.directory.name) / "release-report.json"
+        result = subprocess.run([
+            sys.executable, str(Path(__file__).with_name("preflight_endpoint.py")), self.url,
+            "--allow-loopback-http", "--sessions", "2", "--fixture", str(fixture),
+            "--report", str(report_path),
+        ], env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])},
+            capture_output=True, text=True, timeout=25)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        report = json.loads(report_path.read_text())
+        self.assertEqual(report, json.loads(result.stdout))
+        self.assertEqual(report["status"], "passed")
+        self.assertEqual(report["night_zero"]["deliveries"], 7)
+        self.assertTrue(report["night_zero"]["archive_duplicate_matches"])
+        self.assertEqual(report["burst"]["burst_requests"], 61)
+        original = json.loads(fixture.read_text())["deliveries"][0]["event"]["session_id"]
+        with sqlite3.connect(self.database) as database:
+            self.assertIsNone(database.execute("SELECT 1 FROM sessions WHERE id = ?", (original,)).fetchone())
 
     def test_thirty_concurrent_debits(self):
         session = "thirty-debits"

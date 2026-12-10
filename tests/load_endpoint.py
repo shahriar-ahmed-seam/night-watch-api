@@ -20,7 +20,7 @@ class NoRedirect(HTTPRedirectHandler):
 OPENER = build_opener(ProxyHandler({}), NoRedirect())
 
 
-def request(base_url, payload=None):
+def request(base_url, payload=None, *, timeout=8):
     if payload is None:
         req = Request(base_url + "/health")
     else:
@@ -28,7 +28,7 @@ def request(base_url, payload=None):
                       headers={"Content-Type": "application/json"})
     before = time.monotonic()
     try:
-        response = OPENER.open(req, timeout=8)
+        response = OPENER.open(req, timeout=timeout)
     except HTTPError as exc:
         response = exc
     with response:
@@ -48,27 +48,30 @@ def verify_burst(base_url, count, limit):
         raise RuntimeError(f"Unexpected health response: {status} {health}")
     prefix = f"staging-load-{uuid4().hex}"
     warmup = f"{prefix}-serial"
-    status, body, _ = request(base_url, start(warmup))
+    status, body, elapsed = request(base_url, start(warmup))
     if status != 200 or body.get("decision") != "ACK":
         raise RuntimeError(f"Serial start returned {status}: {body}")
+    control_timings = [elapsed]
     sequential_timings = []
     for seq in range(2, 26):
         status, body, elapsed = request(base_url, bill(warmup, seq, 1))
         if (status, body.get("decision"), body.get("balance_after")) != (200, "APPROVE", 101 - seq):
             raise RuntimeError(f"Serial debit {seq} returned {status}: {body}")
         sequential_timings.append(elapsed)
-    status, body, _ = request(base_url, event(warmup, 26, "SESSION_END"))
+    status, body, elapsed = request(base_url, event(warmup, 26, "SESSION_END"))
     if status != 200 or body.get("decision") != "ACK":
         raise RuntimeError(f"Serial end returned {status}: {body}")
+    control_timings.append(elapsed)
 
     sessions = [f"{prefix}-{number}" for number in range(count)]
     gap_session = sessions[0]
     skipped = 5
     expected = {}
     for session in sessions:
-        status, body, _ = request(base_url, start(session))
+        status, body, elapsed = request(base_url, start(session))
         if status != 200 or body.get("decision") != "ACK":
             raise RuntimeError(f"Start {session} returned {status}: {body}")
+        control_timings.append(elapsed)
         last = 32 if session == gap_session else 31
         numbers = [seq for seq in range(2, last + 1) if session != gap_session or seq != skipped]
         for position, seq in enumerate(numbers, 1):
@@ -95,25 +98,28 @@ def verify_burst(base_url, count, limit):
             if key[0] != gap_session:
                 ready_timings.append(elapsed)
 
-    status, body, _ = request(base_url, bill(gap_session, skipped, 10))
+    status, body, elapsed = request(base_url, bill(gap_session, skipped, 10))
     if (status, body) != (409, {"error": "STALE_SEQ"}):
         raise RuntimeError(f"Late copy returned {status}: {body}")
+    control_timings.append(elapsed)
     for session in sessions:
         end = 33 if session == gap_session else 32
-        status, body, _ = request(base_url, event(session, end, "SESSION_END"))
+        status, body, elapsed = request(base_url, event(session, end, "SESSION_END"))
         if status != 200 or body.get("decision") != "ACK":
             raise RuntimeError(f"End {session} returned {status}: {body}")
-    worst = max(timings)
-    print(json.dumps({
+        control_timings.append(elapsed)
+    worst = max(max(timings), max(control_timings), max(sequential_timings))
+    metrics = {
         "sessions": count, "burst_requests": len(timings), "health_ms": round(health_seconds * 1000),
         "sequential_p99_ms": round(measured_percentile(sequential_timings, 0.99) * 1000),
         "p50_ms": round(measured_percentile(timings, 0.50) * 1000),
         "p99_ms": round(measured_percentile(timings, 0.99) * 1000),
         "non_gap_session_p99_ms": round(measured_percentile(ready_timings, 0.99) * 1000),
         "worst_ms": round(worst * 1000),
-    }, indent=2))
+    }
     if worst > limit:
         raise RuntimeError(f"Worst request exceeded the {limit:g}s staging budget")
+    return metrics
 
 
 def main():
@@ -122,7 +128,8 @@ def main():
     parser.add_argument("--sessions", type=int, choices=range(2, 9), default=5)
     parser.add_argument("--budget", type=float, default=6, help="Maximum burst latency in seconds")
     args = parser.parse_args()
-    verify_burst(args.base_url.rstrip("/"), args.sessions, args.budget)
+    metrics = verify_burst(args.base_url.rstrip("/"), args.sessions, args.budget)
+    print(json.dumps(metrics, indent=2))
 
 
 if __name__ == "__main__":
