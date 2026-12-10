@@ -156,6 +156,20 @@ class HttpIntegration(unittest.TestCase):
             self.assertEqual(self.request(bill("archive", 3, 20)), (409, {"error": "PAYLOAD_MISMATCH"}))
             self.assertEqual(self.request(bill("archive", 5)), (400, {"error": "INVALID_FIELD"}))
 
+    def test_buffered_event_past_session_end_is_rejected(self):
+        self.assertEqual(self.request(start("past-end"))[0], 200)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            buffered = pool.submit(self.request, bill("past-end", 3, 30))
+            self.wait_for_admission("past-end", 3)
+            self.assertFalse(buffered.done())
+            self.assertEqual(self.request(event("past-end", 2, "SESSION_END"))[1]["decision"], "ACK")
+            self.assertEqual(buffered.result(), (400, {"error": "INVALID_FIELD"}))
+        with sqlite3.connect(self.database) as database:
+            self.assertEqual(
+                database.execute("SELECT COUNT(*) FROM pending WHERE session_id = 'past-end'").fetchone(),
+                (0,),
+            )
+
     def test_sequence_one_error_precedence(self):
         login = event("slot-one", 1, "LOGIN", customer=CUSTOMER, geo="Dhaka",
                       device_id="D-1", success=False)

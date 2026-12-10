@@ -98,6 +98,18 @@ class Session:
     async def drain(self):
         try:
             while self.pending:
+                if self.ended:
+                    remaining = list(self.pending.values())
+                    self.pending.clear()
+                    await asyncio.gather(
+                        *(item.admission for item in remaining if item.admission is not None),
+                        return_exceptions=True,
+                    )
+                    await self.journal.run(self.journal.drop_pending, self.id)
+                    for item in remaining:
+                        if not item.reply.done():
+                            item.reply.set_result(error("INVALID_FIELD"))
+                    break
                 seq = min(self.pending)
                 if seq > self.next_seq:
                     deadline = self.gap_deadline(self.next_seq)

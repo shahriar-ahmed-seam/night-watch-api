@@ -159,6 +159,10 @@ class Journal:
                 "DELETE FROM pending WHERE session_id = ? AND seq = ?", (session_id, str(seq))
             )
 
+    def drop_pending(self, session_id):
+        with self.connection:
+            self.connection.execute("DELETE FROM pending WHERE session_id = ?", (session_id,))
+
     def close(self):
         if self.connection is not None:
             self.connection.close()
