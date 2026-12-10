@@ -55,7 +55,7 @@ Then, with your own nights:
 13. A verdict applied before its target exists has no deferred effect. Verify later verdict effects and opposing verdicts against plan §8.
 14. An unknown concept in an otherwise clear rule compiles, the leaf is missing, `neq` on it is false, and `not` of that leaf is true. The HTTP result of the ruleset event is the ACK, not 422.
 15. `contains_any` matches `Cash` inside a mixed-case memo after lower-casing. `eq` does not. A boolean fact `eq` the number `1` does not match.
-16. `txn.hour` and windows use `ts`. Replay in separate fresh sessions to prove a different `received_at` gives the same facts. Changing `received_at` on a same-session retry changes payload identity.
+16. `txn.hour` and windows use `ts`. Replay in separate fresh sessions to prove a different `received_at` gives the same facts. Changing `received_at` on a same-session retry is still an identical duplicate; changing `ts` returns `409 PAYLOAD_MISMATCH`.
 17. `f.cash_count_60m` counts a customer’s cash-outs across accounts if the feature is ever read on an event that has `customer.id`. `f.cashouts_10m` does not cross accounts.
 18. Disabled rules add neither matches nor fact keys. After a successful `RULES_UPDATE`, fact keys follow the new enabled rules, while counts still include events from before the update.
 19. `floor` percent: amount 15000 and `avg_monthly_out` 0 uses divisor 1. Amount 1 and average 3 is 33, not 34.

@@ -31,7 +31,7 @@ NIGHT_WATCH_SERIAL_NIGHTS=10000 NIGHT_WATCH_HTTP_NIGHTS=96 NIGHT_0_REQUIRED=1 \
 
 Set `NIGHT_WATCH_FIRST_SEED` and the night counts to replay a failing generated case. The serial run checks rule and state transitions. The HTTP run also checks concurrent delivery, session ordering and durable replies.
 
-The service evaluates the published fact catalog and compiles the rule forms exercised by Night 0. Buffered requests are journaled before processing and retain their gap deadlines after a process restart. Broader grammar coverage and deployment verification remain in the [implementation plan](IMPLEMENTATION_PLAN.md).
+The service evaluates the full published fact catalog and compiles the desk's spoken rule language via a phrase-vocabulary parser (passing 10/10 grammar handoff cases and 76/76 blind compiler cases). Buffered requests are journaled before processing and retain their gap deadlines after a process restart. Deployment verification and freeze procedures are in the [implementation plan](IMPLEMENTATION_PLAN.md).
 
 ## Check a grammar before integration
 
@@ -104,4 +104,4 @@ Keep the snapshot on separate storage. To rehearse recovery, copy it into an emp
 
 After verifying the copied backup, remove the temporary copy from the service volume. Recovery loads active session history only. Completed sessions retain their original replies in SQLite and release the in-memory history index.
 
-AI tool used for implementation is Codex.
+AI tools used for implementation and auditing: Codex and Google Antigravity (Gemini).

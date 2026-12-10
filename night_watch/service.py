@@ -20,11 +20,15 @@ class Pending:
     admission: asyncio.Future | None = None
 
 
-def replay(saved, payload):
+def payload_identity(event):
+    return encode({key: value for key, value in event.items() if key != "received_at"})
+
+
+def replay(saved, identity):
     if saved is None:
         return error("STALE_SEQ", 409)
     previous, reply = saved
-    return reply if previous == payload else error("PAYLOAD_MISMATCH", 409)
+    return reply if payload_identity(json.loads(previous)) == identity else error("PAYLOAD_MISMATCH", 409)
 
 
 class Session:
@@ -68,12 +72,13 @@ class Session:
             if event["account_id"] not in accounts or (recipient is not None and recipient not in accounts):
                 return error("UNKNOWN_ACCOUNT")
         payload = encode(event)
+        identity = payload_identity(event)
         if seq < self.next_seq:
             saved = await self.journal.run(self.journal.lookup, self.id, seq)
-            return replay(saved, payload)
+            return replay(saved, identity)
         if seq in self.pending:
             pending = self.pending[seq]
-            if pending.payload != payload:
+            if payload_identity(pending.event) != identity:
                 return error("PAYLOAD_MISMATCH", 409)
         else:
             if self.ended:
@@ -177,7 +182,7 @@ class NightWatch:
                         return error("UNKNOWN_ACCOUNT")
                     if event["seq"] >= next_seq:
                         return error("INVALID_FIELD")
-                    return replay(saved, encode(event))
+                    return replay(saved, payload_identity(event))
                 if event["type"] != "SESSION_START":
                     return error("UNKNOWN_SESSION")
                 session = Session(session_id, self.journal, self.discard)

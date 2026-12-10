@@ -75,7 +75,7 @@ class EvaluationTests(unittest.TestCase):
         rules = [
             rule("failed-stop", "DECLINE", "CARD_TESTING", {"any": []}, stop=True, freeze=True),
             rule("first", "APPROVE", "NONE", {"all": []}),
-            rule("second", "HOLD", "ACCOUNT_TAKEOVER", {"any": [cap, amount]}),
+            rule("second", "HOLD", "MULE_ACTIVITY", {"any": [cap, amount]}),
             rule("third", "DECLINE", "ACCOUNT_TAKEOVER", amount, stop=True, freeze=True),
             rule("unvisited", "DECLINE", "DORMANT_REACTIVATION",
                  {"fact": "f.last_memo", "op": "is_missing"}),

@@ -24,4 +24,4 @@ USER 10001:10001
 EXPOSE 8000
 HEALTHCHECK --start-period=30s --interval=10s --timeout=3s --retries=3 \
     CMD ["python", "-c", "from urllib.request import urlopen; assert urlopen('http://127.0.0.1:8000/health', timeout=2).status == 200"]
-CMD ["python", "-m", "uvicorn", "night_watch.app:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", "--timeout-graceful-shutdown", "15"]
+CMD ["python", "-m", "uvicorn", "night_watch.app:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", "--timeout-keep-alive", "75", "--backlog", "2048", "--timeout-graceful-shutdown", "15"]

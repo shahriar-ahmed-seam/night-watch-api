@@ -82,6 +82,9 @@ def evaluate(ledger, event, history):
     # Provisional match aggregation from plan §8.
     outcomes = [rule["then"] for rule in matched]
     decision = max((outcome["decision"] for outcome in outcomes), key=SEVERITY.__getitem__)
-    reasons = list(dict.fromkeys(outcome["reason"] for outcome in outcomes if outcome["reason"] != "NONE"))
+    reasons = list(dict.fromkeys(
+        outcome["reason"] for outcome in outcomes
+        if outcome["decision"] == decision and outcome["reason"] != "NONE"
+    ))
     freeze = any(outcome["decision"] == "DECLINE" and outcome["freeze"] for outcome in outcomes)
     return Evaluation(decision, reasons or ["NONE"], [rule["id"] for rule in matched], freeze, facts)

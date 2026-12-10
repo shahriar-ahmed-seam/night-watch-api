@@ -100,7 +100,7 @@ Validate documented fields and account references before admitting a delivery, f
 
 Timestamp regex: `^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+06:00$`, and the date and the clock must be real (`hour` 0–23, `second` 0–59, real calendar day). No `Z`, no milliseconds, no other offset. `first_seen`, when not `null`, is `^\d{4}-\d{2}-\d{2}$` and a real date.
 
-Use the implementation plan’s provisional payload identity policy. The comparison includes `received_at` and `ts`. Only `ts` affects simulated state.
+Use the implementation plan’s payload identity policy. A duplicate has the same `session_id`, `seq`, and documented payload, except that `received_at` may differ (confirmed by organizer). `ts` is included in payload identity, and only `ts` affects simulated state.
 
 Return `422` when an otherwise valid `SESSION_START` or `RULES_UPDATE` cannot be compiled. An undefined keyword is a missing fact. See the [compiler rules](rules.md#8-compiler).
 

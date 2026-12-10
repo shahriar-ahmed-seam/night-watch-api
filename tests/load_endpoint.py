@@ -1,11 +1,14 @@
 """Measure and verify a synthetic debit burst against a staging endpoint."""
 
 import argparse
+import http.client
 import json
 import math
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from urllib.error import HTTPError
+from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from uuid import uuid4
 
@@ -83,12 +86,41 @@ def verify_burst(base_url, count, limit):
             )
 
     # Send high sequences first, interleave sessions and add a concurrent retry.
+    # Pre-connect workers so high-RTT cold TLS handshakes do not skew gap timing.
     scheduled = sorted(expected, key=lambda key: (-key[1], key[0]))
     scheduled.insert(1, scheduled[0])
+    parsed = urlsplit(base_url)
+    base_path = parsed.path.rstrip("/")
+    barrier = threading.Barrier(len(scheduled), timeout=15)
+
+    def send_preconnected(payload):
+        body_bytes = json.dumps(payload).encode()
+        if parsed.scheme == "https":
+            conn = http.client.HTTPSConnection(parsed.hostname, parsed.port or 443, timeout=8)
+        else:
+            conn = http.client.HTTPConnection(parsed.hostname, parsed.port or 80, timeout=8)
+        try:
+            conn.connect()
+            barrier.wait()
+            before = time.monotonic()
+            conn.request("POST", f"{base_path}/decide", body=body_bytes,
+                         headers={"Content-Type": "application/json"})
+            resp = conn.getresponse()
+            raw = resp.read()
+            elapsed = time.monotonic() - before
+            if 300 <= resp.status < 400:
+                raise RuntimeError(f"Unexpected redirect HTTP {resp.status}")
+            ctype = (resp.getheader("Content-Type") or "").split(";", 1)[0].strip().lower()
+            if ctype != "application/json":
+                raise RuntimeError(f"Expected application/json, got HTTP {resp.status}")
+            return resp.status, json.loads(raw), elapsed
+        finally:
+            conn.close()
+
     timings = []
     ready_timings = []
     with ThreadPoolExecutor(max_workers=len(scheduled)) as pool:
-        calls = [pool.submit(request, base_url, bill(session, seq, 10)) for session, seq in scheduled]
+        calls = [pool.submit(send_preconnected, bill(session, seq, 10)) for session, seq in scheduled]
         for key, call in zip(scheduled, calls, strict=True):
             status, body, elapsed = call.result()
             observed = body.get("decision"), body.get("reason_codes"), body.get("balance_after")

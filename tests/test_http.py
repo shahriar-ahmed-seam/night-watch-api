@@ -121,6 +121,9 @@ class HttpIntegration(unittest.TestCase):
         original = self.request(payment)
         self.assert_approved(original, 30)
         self.assertEqual(self.request({**payment, "extra": True}), original)
+        self.assertEqual(self.request({**payment, "received_at": "2026-12-10T22:00:59+06:00"}), original)
+        self.assertEqual(self.request({**payment, "ts": "2026-12-10T22:00:03+06:00", "received_at": "2026-12-10T22:00:59+06:00"}),
+                         (409, {"error": "PAYLOAD_MISMATCH"}))
         self.assertEqual(self.request(bill("debit", 2, 71)), (409, {"error": "PAYLOAD_MISMATCH"}))
         status, declined = self.request(bill("debit", 3))
         self.assertEqual((status, declined["reason_codes"], declined["balance_after"]),
@@ -148,6 +151,7 @@ class HttpIntegration(unittest.TestCase):
                 self.stop(self.process)
                 self.launch()
             self.assertEqual(self.request(paid), original)
+            self.assertEqual(self.request({**paid, "received_at": "2026-12-10T22:05:00+06:00"}), original)
             self.assertEqual(self.request(skipped), (409, {"error": "STALE_SEQ"}))
             self.assertEqual(self.request(bill("archive", 3, 20)), (409, {"error": "PAYLOAD_MISMATCH"}))
             self.assertEqual(self.request(bill("archive", 5)), (400, {"error": "INVALID_FIELD"}))
@@ -190,7 +194,9 @@ class HttpIntegration(unittest.TestCase):
         self.request(start("burst"))
         with ThreadPoolExecutor(max_workers=3) as pool:
             later = pool.submit(self.request, bill("burst", 3, 30))
-            copy = pool.submit(self.request, bill("burst", 3, 30))
+            copy = pool.submit(
+                self.request, {**bill("burst", 3, 30), "received_at": "2026-12-10T22:00:59+06:00"}
+            )
             time.sleep(0.05)
             self.assertFalse(later.done())
             self.assert_approved(self.request(bill("burst", 2)), 30)
