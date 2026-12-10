@@ -1,4 +1,5 @@
 import asyncio
+import fcntl
 import json
 import sqlite3
 import time
@@ -7,21 +8,6 @@ from pathlib import Path
 
 from .events import encode
 from .ledger import Ledger, Reply
-
-try:
-    import fcntl
-except ImportError:  # Windows development machines.
-    fcntl = None
-    import msvcrt
-
-
-def lock_exclusive(handle):
-    """Fail fast if another process already serves this database."""
-    if fcntl is not None:
-        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    else:
-        handle.seek(0)
-        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
 
 
 class Journal:
@@ -44,7 +30,7 @@ class Journal:
     def open(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.lock_file = self.path.with_suffix(self.path.suffix + ".lock").open("a")
-        lock_exclusive(self.lock_file)
+        fcntl.flock(self.lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
         self.connection = sqlite3.connect(self.path)
         self.connection.execute("PRAGMA journal_mode=WAL")
         self.connection.execute("PRAGMA synchronous=FULL")
