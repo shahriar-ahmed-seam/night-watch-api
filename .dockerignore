@@ -1,0 +1,5 @@
+**
+!requirements.lock
+!night_watch/
+night_watch/**
+!night_watch/*.py

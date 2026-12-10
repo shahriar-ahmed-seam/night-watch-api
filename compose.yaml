@@ -1,0 +1,16 @@
+services:
+  night-watch:
+    image: ${NIGHT_WATCH_IMAGE:-night-watch:local}
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+    stop_grace_period: 25s
+    ports:
+      - "127.0.0.1:${NIGHT_WATCH_PORT:-8000}:8000"
+    volumes:
+      - night-watch-data:/var/lib/night-watch
+
+volumes:
+  night-watch-data:

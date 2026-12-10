@@ -1,6 +1,8 @@
 from copy import deepcopy
 from dataclasses import dataclass, field
 
+from .compiler import CompilationError, compile_ruleset
+from .evaluator import evaluate
 from .events import MONEY_IN, MONEY_OUT
 
 
@@ -27,19 +29,8 @@ class Ledger:
     holds: dict[str, dict] = field(default_factory=dict)
     hourly_holds: dict[str, int] = field(default_factory=dict)
     fraud_payees: dict[str, bool] = field(default_factory=dict)
-
-
-def empty_program(ruleset):
-    """Accept the default-only program for the first integration milestone."""
-    default = ruleset.get("default")
-    rules = ruleset.get("rules")
-    return (
-        isinstance(default, dict)
-        and default.get("decision") in ("APPROVE", "HOLD", "DECLINE")
-        and isinstance(default.get("reason"), str)
-        and isinstance(rules, list)
-        and all(isinstance(rule, dict) and rule.get("enabled") is False for rule in rules)
-    )
+    frozen: dict[str, bool] = field(default_factory=dict)
+    program: dict = field(default_factory=lambda: {"rules": [], "keys": []})
 
 
 def open_ledger(config):
@@ -72,24 +63,30 @@ def resolve_verdict(ledger, event, referenced):
         ledger.balances[hold["recipient"]] += hold["amount"]
 
 
-def apply_money(ledger, event):
+def apply_money(ledger, event, history):
     account = event["account_id"]
     amount = event["amount"]
     if event["type"] in MONEY_IN:
         ledger.balances[account] += amount
         body = decision_body("APPROVE", "NONE")
         explanation = "Incoming funds were credited."
+    elif account in ledger.frozen:
+        body = decision_body("DECLINE", "ACCOUNT_FROZEN")
+        explanation = "The source account is frozen."
     elif ledger.balances[account] < amount:
         body = decision_body("DECLINE", "INSUFFICIENT_FUNDS")
         explanation = "The available balance is below the payment amount."
     else:
-        decision = ledger.default["decision"]
-        reason = ledger.default["reason"]
+        result = evaluate(ledger, event, history)
+        decision, reasons = result.decision, result.reasons
         hour = event["ts"][:13]
         used = ledger.hourly_holds.get(hour, 0)
-        explanation = "The active ruleset default determined the decision."
+        if result.matched_rules:
+            explanation = f"Matched rules {', '.join(result.matched_rules)} produced {decision}."
+        else:
+            explanation = "The active ruleset default determined the decision."
         if decision == "HOLD" and used >= ledger.capacity:
-            decision, reason = "APPROVE", "HOLD_CAPACITY_EXCEEDED"
+            decision, reasons = "APPROVE", ["HOLD_CAPACITY_EXCEEDED"]
             explanation = "The hourly hold capacity was exhausted, so the payment was approved."
 
         recipient = internal_recipient(event)
@@ -102,28 +99,40 @@ def apply_money(ledger, event):
             }
         elif decision == "APPROVE" and recipient is not None:
             ledger.balances[recipient] += amount
-        body = decision_body(decision, reason)
-        body["facts"] = {}
+        actions = []
+        if decision == "DECLINE" and result.freeze:
+            ledger.frozen[account] = True
+            actions.append({"type": "FREEZE", "account_id": account})
+        body = {
+            "decision": decision,
+            "reason_codes": reasons,
+            "matched_rules": result.matched_rules,
+            "actions": actions,
+            "facts": result.facts,
+        }
 
     body["balance_after"] = ledger.balances[account]
     body["explanation"] = explanation
     return Reply(200, body)
 
 
-def transition(before, event, referenced=None):
+def transition(before, event, history, referenced=None):
     kind = event["type"]
     if kind == "SESSION_START":
         ledger = open_ledger(event["config"])
-        if not empty_program(event["config"]["rules"]):
-            return ledger, error("COMPILATION_FAILED", 422)
     else:
-        ledger = deepcopy(before)
-        if kind == "RULES_UPDATE":
-            if not empty_program(event["rules"]):
-                return ledger, error("COMPILATION_FAILED", 422)
-            ledger.default = event["rules"]["default"]
-        elif kind == "ANALYST_VERDICT":
-            resolve_verdict(ledger, event, referenced)
-        elif kind in MONEY_IN | MONEY_OUT:
-            return ledger, apply_money(ledger, event)
+        # The compiled program is immutable during a transition and can be shared.
+        ledger = deepcopy(before, {id(before.program): before.program})
+    if kind in {"SESSION_START", "RULES_UPDATE"}:
+        ruleset = event["config"]["rules"] if kind == "SESSION_START" else event["rules"]
+        try:
+            program = compile_ruleset(ruleset)
+        except CompilationError:
+            return ledger, error("COMPILATION_FAILED", 422)
+        ledger.program = program
+        ledger.default = ruleset["default"]
+    elif kind == "ANALYST_VERDICT":
+        resolve_verdict(ledger, event, referenced)
+    elif kind in MONEY_IN | MONEY_OUT:
+        return ledger, apply_money(ledger, event, history)
     return ledger, Reply(200, decision_body("ACK", "NONE"))
