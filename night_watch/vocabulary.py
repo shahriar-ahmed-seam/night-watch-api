@@ -203,16 +203,24 @@ DIRECT = [
      r"amount as a percentage of (?:the customer's )?(?:average monthly outgoing|monthly average)"
      r"(?: amount)?|percentage of (?:the customer's )?average monthly outgoing(?: amount)? "
      r"(?:that|which) (?:this|the) amount (?:is|represents)"),
-    ("counterparty.is_new", r"payee is new|(?:this is |it's |it is )?a (?:transfer|payment) to a payee "
-                            r"(?:they have|this customer has|the customer has) never paid before"),
+    ("counterparty.is_new", r"payee is new|(?:the )?payee is one (?:they|the customer|this customer) "
+                            r"(?:have|has|had) never paid(?: before)?|"
+                            r"(?:(?:this |it |the event )?is |it's |this is |it is )?a (?:transfer|payment) to "
+                            r"(?:a|the) (?:new )?payee (?:that |whom |who )?(?:they|the customer|this customer) "
+                            r"(?:have|has|had) never (?:paid|sent (?:money )?to)(?: before)?|"
+                            r"(?:(?:this |it )?is |it's |this is |it is )?a (?:transfer|payment) to a new payee"),
     ("counterparty.first_seen_days",
      r"(?:number of )?days (?:ago|since) (?:the customer|they|this customer) first paid (?:this|the) payee"),
     ("counterparty.confirmed_fraud",
      r"payee (?:has been|is|was) confirmed (?:as )?(?:a )?fraudster(?: by the (?:bank's )?analysts)?|"
      r"(?:bank's )?analysts have confirmed (?:this|the) payee as a fraudster"),
     ("counterparty.mins_since_beneficiary_add",
-     r"(?:full )?minutes since (?:the customer|they|this customer) (?:last )?added (?:this|the) payee "
-     r"as a beneficiary"),
+     r"(?:number of )?(?:full |whole )?minutes (?:since|after) (?:the customer|they|this customer) "
+     r"(?:last |most recently )?(?:added|saved) (?:this|the|that) payee as a beneficiary|"
+     r"(?:the customer|they|this customer|customer) (?:last |most recently )?(?:added|saved) (?:this|the|that) "
+     r"payee as a beneficiary(?: (?:full |whole )?minutes ago)?|"
+     r"(?:this|the|that) payee was (?:last )?(?:added|saved) as a beneficiary(?: by (?:the|this) customer)?"
+     r"(?: (?:full |whole )?minutes ago)?"),
     ("event.customer.segment", r"customer(?:'s)? segment|segment of the customer"),
     ("event.customer.age_band", r"customer(?:'s)? age band|age band(?: of the customer)?"),
     ("event.customer.account_age_days",
@@ -266,7 +274,8 @@ ENUM_WORDS = [
      "event.customer.segment", "GENERAL"),
     (r"(?:the customer is )?aged 60 or_more", "event.customer.age_band", "60+"),
     (r"(?:the customer is )?aged (18-25|26-35|36-45|46-59)", "event.customer.age_band", None),
-    (r"(?:it was |it's |it is |the (?:transfer|payment) (?:was |is )?)?sent (?:by|over|via|on) (npsb|beftn|rtgs|internal)",
+    (r"(?:it was |it's |it is |it |the (?:transfer|payment|money) (?:was |is )?|this transfer (?:was |is )?)?"
+     r"(?:sent|made|paid|going) (?:by|over|via|on|through|using) (?:the )?(npsb|beftn|rtgs|internal)(?: rail)?",
      "event.rail", None),
     (r"(?:the card was used |it was |it's |it is |the card payment (?:was |is )?)?(?:made )?online",
      "event.entry_mode", "ONLINE"),

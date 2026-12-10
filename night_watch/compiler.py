@@ -1,10 +1,22 @@
-"""Deterministic parser for the first supported set of spoken rule forms."""
+"""Deterministic compiler for the desk's spoken rules (Rule Language §1.7).
+
+Pipeline for one rule text:
+
+1. Shield double-quoted literals as ``@N@`` tokens, lower-case the rest.
+2. Find the outcome (decision, reason, freeze, stop) anywhere in the text and cut it
+   out; exactly one condition fragment must remain.
+3. Normalise idioms ("at least" -> ``at_least``) and the four-kinds phrase.
+4. Parse the condition with a memoised backtracking parser: groups ("both", "either",
+   "all of these", "any one of these", "N things", "it is not the case that"), plain
+   ``and`` chains, and leaves bound to keywords through ``vocabulary``.
+"""
 
 import json
 import re
 from functools import lru_cache
 
 from .evaluator import dependencies
+from .vocabulary import bind, bind_enum
 
 
 class CompilationError(ValueError):
@@ -19,28 +31,67 @@ REASONS = {
     "dormant reactivation": "DORMANT_REACTIVATION",
     "no fraud reason": "NONE",
 }
-OUTCOME = re.compile(
-    r"(?P<decision>approve|hold|decline) it(?: for the analysts)? "
-    r"(?:as (?:an? )?|with )(?P<reason>" + "|".join(REASONS) + r")"
-    r"(?P<freeze>(?:,| and) freeze the account)?"
-)
-STOP = re.compile(r"(?:[,.]?\s+(?:and |once that matches, )?)(don't check any further rules|keep checking the rest)[.]?$")
 QUOTED = re.compile(r'"(?:[^"\\]|\\.)*"')
-NUMBER = r"(?P<number>-?[0-9]+)"
-BOUND = r"(?:(?P<before>at_least|no_more_than|more_than|less_than) )?" + NUMBER
-SUFFIX = r"(?: (?P<after>or_more|or_less))?"
-OPERATORS = {
-    "at_least": "gte", "or_more": "gte", "no_more_than": "lte",
-    "or_less": "lte", "more_than": "gt", "less_than": "lt", None: "eq",
+DECISION = re.compile(r"\b(approve|hold|decline) (?:it|the (?:payment|transfer|event|transaction))\b")
+REASON = re.compile(r"\b(?:as an?|as|with) (" + "|".join(REASONS) + r")\b")
+ANALYSTS = re.compile(r"\b(?:for|to) the analysts\b")
+FREEZE = re.compile(r"\bfreeze the account\b")
+STOP = re.compile(r"\b(?:don't|do not) check any (?:further|more) rules\b|\bkeep checking the rest\b")
+
+LEADING = re.compile(
+    r"^(?:[\s,.;:]+|and\b|then\b|if\b|when\b|whenever\b|once (?:that|it|this) matches\b|"
+    r"in that case\b|but only\b|only\b)+"
+)
+TRAILING = re.compile(
+    r"(?:[\s,.;:]+|\band|\bthen|\bonce (?:that|it|this) matches|\bin that case|\bif so)+$"
+)
+
+IDIOMS = re.compile(r"\b(?:no more than|at least|more than|less than|or more|or less|or null)\b")
+FOUR_PAREN = re.compile(
+    r"\((?=[^)]*\btransfers?\b)(?=[^)]*\bcash[- ]?outs?\b)(?=[^)]*\bcard payments?\b)"
+    r"(?=[^)]*\bbill payments?\b)[^)]*\)"
+)
+FOUR_BARE = re.compile(
+    r"(?:an? )?transfers?, (?:an? )?(?:mfs )?cash[- ]?outs?, (?:an? )?card payments?,? (?:or|and) "
+    r"(?:an? )?bill payments?"
+)
+WORD_NUMBERS = {"two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8}
+LIST_INTRO = re.compile(
+    r"(?P<kind>all of these|all of the following|each of these|every one of these|all these|"
+    r"any one of these|any of these|at least one of these|any one of the following|any of the following|"
+    r"(?P<count>[0-9]+|two|three|four|five|six|seven|eight) things(?: (?:come together|all hold|"
+    r"are all true|hold|together|are true|happen together))?)(?: conditions)?(?: (?:is|are) (?:true|met))?:? "
+)
+
+LIST = r"@[0-9]+@(?:(?:, and |, or |, | and | or )@[0-9]+@)*"
+NUMBER = r"-?[0-9]+"
+COMPARATORS = {"at_least": "gte", "or_more": "gte", "no_more_than": "lte", "or_less": "lte",
+               "more_than": "gt", "less_than": "lt"}
+NUMERIC = re.compile(
+    r"\b(?P<pre>at_least|no_more_than|more_than|less_than) (?P<a>" + NUMBER + r")(?: taka)?\b|"
+    r"(?<![\w-])(?P<b>" + NUMBER + r")(?P<unit>(?: taka| minutes(?: ago)?)?) (?P<post>or_more|or_less)\b"
+)
+RESIDUAL = re.compile(r"\b(?:at_least|no_more_than|more_than|less_than|or_more|or_less)\b")
+FILTERS = re.compile(
+    r"\b(?:of|for|worth) (?:at_least [0-9]+|[0-9]+ (?:taka )?or_more|no_more_than [0-9]+|[0-9]+ (?:taka )?or_less)"
+    r"(?: taka)?\b"
+)
+CONNECTIVE = re.compile(r"\band\b|\bor\b|,|\beither\b|\bboth\b|;")
+BOOLEAN_FACTS = {"counterparty.is_new", "txn.geo_is_home", "counterparty.confirmed_fraud", "event.success"}
+TYPE_VALUES = {
+    "login": "LOGIN", "device change": "DEVICE_CHANGE", "sim swap": "SIM_SWAP",
+    "password reset": "PASSWORD_RESET", "beneficiary add": "BENEFICIARY_ADD", "transfer": "TRANSFER",
+    "mfs cash-out": "MFS_CASHOUT", "mfs cashout": "MFS_CASHOUT", "mfs cash out": "MFS_CASHOUT",
+    "card payment": "CARD_TXN", "bill payment": "BILL_PAY", "salary credit": "SALARY_CREDIT",
+    "incoming remittance": "REMITTANCE_IN", "analyst verdict": "ANALYST_VERDICT",
 }
-NUMERIC_FACTS = {
-    "amount": "event.amount",
-    "payment amount": "event.amount",
-    "available balance": "account.balance",
-    "account age in days": "event.customer.account_age_days",
-    "days since the customer was last active": "event.customer.last_active_days",
-    "hour in dhaka": "txn.hour",
-    "risk score": "unknown.risk_score",
+ENUM_VALUES = {
+    "npsb": "NPSB", "beftn": "BEFTN", "rtgs": "RTGS", "internal": "INTERNAL",
+    "online": "ONLINE", "pos": "POS", "point of sale": "POS", "fraud": "FRAUD", "legit": "LEGIT",
+    "student": "STUDENT", "salaried": "SALARIED", "business": "BUSINESS", "elderly": "ELDERLY",
+    "expat family": "EXPAT_FAMILY", "general": "GENERAL",
+    "18-25": "18-25", "26-35": "26-35", "36-45": "36-45", "46-59": "46-59", "60+": "60+",
+    "aged 60 or_more": "60+",
 }
 
 
@@ -48,102 +99,297 @@ def leaf(fact, op, value=None):
     return {"fact": fact, "op": op, "value": value}
 
 
-def numeric_leaf(fact, match):
-    before, after = match.groupdict().get("before"), match.groupdict().get("after")
-    if before and after:
-        raise CompilationError("Comparison has two boundaries")
-    return leaf(fact, OPERATORS[before or after], int(match["number"]))
+# --------------------------------------------------------------------- outcome ----
+
+def split_outcome(text):
+    decisions = list(DECISION.finditer(text))
+    reasons = list(REASON.finditer(text))
+    stops = list(STOP.finditer(text))
+    if len(decisions) != 1 or len(reasons) != 1 or len(stops) != 1:
+        raise CompilationError("Outcome must name one decision, one reason and one stop phrase")
+    freeze = bool(FREEZE.search(text))
+    spans = [decisions[0].span(), reasons[0].span(), stops[0].span()]
+    spans += [m.span() for m in FREEZE.finditer(text)] + [m.span() for m in ANALYSTS.finditer(text)]
+    marked = list(text)
+    for start, end in spans:
+        for index in range(start, end):
+            marked[index] = "\0"
+    fragments = [clean(part) for part in re.split("\0+", "".join(marked))]
+    fragments = [part for part in fragments if part]
+    if len(fragments) != 1:
+        raise CompilationError("Could not isolate one condition from the outcome")
+    outcome = {
+        "decision": decisions[0][1].upper(),
+        "reason": REASONS[reasons[0][1]],
+        "freeze": freeze,
+    }
+    return fragments[0], outcome, stops[0][0] != "keep checking the rest"
 
 
-def window_key(name, minutes):
-    key = f"{name}_{minutes}m"
-    if name == "failed_logins" and minutes == 25:
-        key = "failed_25m"
-    if name == "out_count" and minutes == 60:
-        key = "out_cnt_60m"
-    return f"f.{key}"
+def clean(fragment):
+    previous = None
+    while previous != fragment:
+        previous = fragment
+        fragment = LEADING.sub("", fragment)
+        fragment = TRAILING.sub("", fragment)
+        fragment = fragment.strip()
+    return fragment
 
 
-def atomic_condition(text, literals):
-    if re.fullmatch(
-        r"(?:it's|it is) a transfer to a payee (?:they have|this customer has|the customer has) never paid before",
-        text,
-    ):
-        return leaf("counterparty.is_new", "eq", True)
-
-    match = re.fullmatch(
-        r"(?:(?:the customer's |their )(?:latest )?sim (?:swap was|was swapped)) "
-        + BOUND + r" minutes ago" + SUFFIX, text,
-    )
-    if match:
-        return numeric_leaf("f.mins_since_sim_swap", match)
-
-    match = re.fullmatch(
-        r"(?:the customer|this customer|they) (?:has|have) failed to log in "
-        + BOUND + SUFFIX + r" times? in the (?P<window>[0-9]+) minutes before (?:this event|this one)",
-        text,
-    )
-    if match:
-        return numeric_leaf(window_key("failed_logins", int(match["window"])), match)
-
-    match = re.fullmatch(
-        r"(?:the|this|same) account (?:has )?already (?:sent|made) "
-        + BOUND + SUFFIX + r" outgoing payments? \(four outgoing types\)"
-        r" in the (?P<window>[0-9]+) minutes before (?:this event|this one)",
-        text,
-    )
-    if match:
-        return numeric_leaf(window_key("out_count", int(match["window"])), match)
-
-    match = re.fullmatch(
-        r"(?:the )?(?P<name>" + "|".join(NUMERIC_FACTS) + r") (?:is|equals) "
-        + BOUND + r"(?: taka)?" + SUFFIX, text,
-    )
-    if match:
-        return numeric_leaf(NUMERIC_FACTS[match["name"]], match)
-
-    match = re.fullmatch(r"(?:the )?(?P<name>memo|payee name) is (?:equal to )?(?P<literal>@[0-9]+@)", text)
-    if match:
-        fact = {"memo": "event.memo", "payee name": "event.counterparty.name"}[match["name"]]
-        return leaf(fact, "eq", literals[match["literal"]])
-
-    match = re.fullmatch(r"(?:the )?(?P<name>memo|risk score) is missing or_null", text)
-    if match:
-        fact = {"memo": "event.memo", "risk score": "unknown.risk_score"}[match["name"]]
-        return leaf(fact, "is_missing")
-    return None
+def normalise(condition):
+    condition = FOUR_PAREN.sub("(four outgoing types)", condition)
+    condition = FOUR_BARE.sub("outgoing payments (four outgoing types)", condition)
+    condition = re.sub(r"\b(?:and )?on top of (?:both of )?(?:those|that|these)\b,?", "and", condition)
+    condition = re.sub(r"\band and\b", "and", condition)
+    condition = IDIOMS.sub(lambda match: match[0].replace(" ", "_"), condition)
+    condition = re.sub(r"\bis missing or_null\b", "is missing_or_null", condition)
+    return " ".join(condition.split())
 
 
-def condition(text, literals):
-    text = text.strip(" ,.")
-    if atom := atomic_condition(text, literals):
-        return atom
-    if text.startswith("it is not the case that "):
-        return {"not": condition(text.removeprefix("it is not the case that "), literals)}
-    if text == "all of an empty list of conditions are met, which is always true":
-        return {"all": []}
-    if text.startswith("either "):
-        alternatives = text.removeprefix("either ").split(" or ")
-        if len(alternatives) == 2:
-            return {"any": [condition(part, literals) for part in alternatives]}
-        raise CompilationError("Unsupported either group")
-    if text.startswith("any one of these: "):
-        return {"any": [
-            condition(part, literals)
-            for part in re.split(r",\s*(?:or )?|\s+or\s+", text.removeprefix("any one of these: "))
-        ]}
+# ------------------------------------------------------------------- parsing ----
 
-    if text.startswith(("both ", "all of these: ")):
-        return condition(re.sub(r"^(?:both |all of these: )", "", text), literals)
-    if " either " in text:
-        start = text.index(" either ")
-        prefix = re.sub(r"(?:,| and)+$", "", text[:start].rstrip())
-        return {"all": [condition(prefix, literals), condition(text[start:].strip(), literals)]}
-    conjunctions = re.split(r",\s*(?:and )?|\s+and\s+", text)
-    if len(conjunctions) > 1:
-        return {"all": [condition(part, literals) for part in conjunctions]}
-    raise CompilationError("Unsupported condition")
+class Parser:
+    def __init__(self, literals):
+        self.literals = literals
+        self.memo = {}
 
+    def parse(self, text, chain=True):
+        text = text.strip(" ,.;:")
+        key = (text, chain)
+        if key not in self.memo:
+            self.memo[key] = None  # Guards against pathological recursion on the same text.
+            self.memo[key] = self._parse(text, chain)
+        return self.memo[key]
+
+    def _parse(self, text, chain):
+        if not text:
+            return None
+        # A spoken list ("any one of these: a, b, or c") runs to the end of its text.
+        if LIST_INTRO.match(text):
+            group = self.group(text)
+            if group is not None:
+                return group
+        # A chain of complete conditions wins over one long leaf, so a subject phrase can
+        # never swallow a following "and ..." clause.
+        if chain:
+            items = self.sequence(text, (", and ", " and ", ", ", "; ", ". "), minimum=2)
+            if items is not None:
+                return {"all": items}
+        group = self.group(text)
+        if group is not None:
+            return group
+        found = self.leaf(text, allow_unknown=False)
+        if found is not None:
+            return found
+        return self.leaf(text, allow_unknown=True)
+
+    def group(self, text):
+        if text in {"all of an empty list of conditions are met, which is always true",
+                    "all of an empty list of conditions is met, which is always true"}:
+            return {"all": []}
+        if re.fullmatch(r"(?:any one|any|either one) of an empty list of conditions (?:is|are) met, "
+                        r"which is never true", text):
+            return {"any": []}
+
+        if text.startswith("it is not the case that "):
+            inner = self.parse(text[len("it is not the case that "):], chain=False)
+            if inner is not None:
+                return {"not": inner}
+
+        if text.startswith("both "):
+            pair = self.split_pair(text[5:], " and ")
+            if pair is not None:
+                return {"all": pair}
+        if text.startswith("either "):
+            pair = self.split_pair(text[7:], " or ")
+            if pair is not None:
+                return {"any": pair}
+
+        match = LIST_INTRO.match(text)
+        if match:
+            body = text[match.end():]
+            anyof = match["kind"].startswith(("any", "at least one"))
+            separators = (", or ", " or ", ", ") if anyof else (", and ", " and ", ", ", "; ")
+            items = self.sequence(body, separators, minimum=1)
+            if items is None:
+                return None
+            if match["count"]:
+                count = WORD_NUMBERS.get(match["count"]) or int(match["count"])
+                if len(items) != count:
+                    items = self.sequence(body, separators, minimum=count, exact=count)
+                    if items is None:
+                        return None
+            return {"any" if anyof else "all": items}
+        return None
+
+    def split_pair(self, text, separator):
+        for match in re.finditer(re.escape(separator), text):
+            left = self.parse(text[:match.start()], chain=False)
+            if left is None:
+                continue
+            right = self.parse(text[match.end():], chain=False)
+            if right is not None:
+                return [left, right]
+        return None
+
+    def sequence(self, text, separators, minimum, exact=None):
+        """Split ``text`` into units on the separators, left to right, with backtracking."""
+        pattern = re.compile("|".join(re.escape(sep) for sep in separators))
+        cuts = [(m.start(), m.end()) for m in pattern.finditer(text)]
+
+        @lru_cache(maxsize=None)
+        def solve(start):
+            rest = text[start:]
+            results = []
+            whole = self.parse(rest, chain=False)
+            if whole is not None:
+                results.append([whole])
+            for begin, end in cuts:
+                if begin <= start:
+                    continue
+                head = self.parse(text[start:begin], chain=False)
+                if head is None:
+                    continue
+                for tail in solve(end):
+                    results.append([head, *tail])
+                    break
+            return results
+
+        for items in solve(0):
+            if len(items) >= minimum and (exact is None or len(items) == exact):
+                return items
+        return None
+
+    # ------------------------------------------------------------- leaves ----
+
+    def value(self, text):
+        text = text.strip(" ,.")
+        if re.fullmatch(r"@[0-9]+@", text):
+            return True, self.literals[text]
+        match = re.fullmatch(r"the string (@[0-9]+@)", text)
+        if match:
+            return True, str(self.literals[match[1]])
+        match = re.fullmatch(r"the (?:number|integer) (" + NUMBER + r")", text)
+        if match:
+            return True, int(match[1])
+        if text in {"true", "false"}:
+            return True, text == "true"
+        if text == "null":
+            return True, None
+        match = re.fullmatch(r"(" + NUMBER + r")(?: taka| minutes)?", text)
+        if match:
+            return True, int(match[1])
+        word = re.sub(r"^(?:an?|the) ", "", text)
+        if word in TYPE_VALUES:
+            return True, TYPE_VALUES[word]
+        if text in ENUM_VALUES:
+            return True, ENUM_VALUES[text]
+        return False, None
+
+    def values(self, text):
+        text = text.strip(" ,.")
+        if not re.fullmatch(LIST, text):
+            return None
+        return [self.literals[token] for token in re.findall(r"@[0-9]+@", text)]
+
+    def subject(self, text):
+        text = text.strip(" ,.")
+        text = re.sub(r"\s+(?:is|was|are|were|equals|is equal to|has been|of|for|by|to be)$", "", text)
+        return text.strip(" ,.")
+
+    def bound(self, subject, allow_unknown):
+        """Keyword for a subject phrase; unknown only when allowed and the phrase is atomic."""
+        if not subject or "@" in subject or "\0" in subject:
+            return None
+        if RESIDUAL.search(FILTERS.sub(" ", subject)):
+            return None
+        fact = bind(subject)
+        if fact.startswith("unknown."):
+            atomic = not CONNECTIVE.search(subject.replace("(four outgoing types)", ""))
+            if not (allow_unknown and atomic):
+                return None
+        return fact
+
+    def leaf(self, text, allow_unknown):
+        candidates = list(self.leaf_candidates(text))
+        for kind, subject, op, value in candidates:
+            if kind == "enum":
+                return leaf(value[0], op, value[1])
+            if kind == "type":
+                return leaf("event.type", op, value)
+            if kind == "bool":
+                return leaf(subject, op, value)
+            fact = self.bound(subject, allow_unknown=False)
+            if fact is not None:
+                return leaf(fact, op, value)
+        if allow_unknown:
+            for kind, subject, op, value in candidates:
+                if kind != "compare":
+                    continue
+                fact = self.bound(subject, allow_unknown=True)
+                if fact is not None:
+                    return leaf(fact, op, value)
+        return None
+
+    def leaf_candidates(self, text):
+        # Plain-word enums: "the customer is elderly", "sent by RTGS", "aged 60 or more".
+        enum = bind_enum(text)
+        if enum is not None:
+            yield "enum", None, "eq", enum
+        # "it is a card payment": the event type.
+        match = re.fullmatch(r"(?:it is|it's|this is|the event is|this event is|the payment is) an? (.+)", text)
+        if match and match[1] in TYPE_VALUES:
+            yield "type", None, "eq", TYPE_VALUES[match[1]]
+
+        match = re.fullmatch(r"(?P<s>.+?) (?:is|are|was) missing_or_null", text)
+        if match:
+            yield "compare", self.subject(match["s"]), "is_missing", None
+
+        match = re.fullmatch(
+            r"(?P<s>.+?) contains? any of (?:these|the following|these words|these values)"
+            r"(?:,? ignoring case)?:? (?P<v>" + LIST + r")", text)
+        if match:
+            yield "compare", self.subject(match["s"]), "contains_any", self.values(match["v"])
+        if re.search(r"contains? any of an empty list", text):
+            match = re.fullmatch(r"(?P<s>.+?) contains? any of an empty list.*", text)
+            if match:
+                yield "compare", self.subject(match["s"]), "contains_any", []
+
+        match = re.fullmatch(r"(?P<s>.+?) (?:is|are|was) (?P<neg>none|one) of an empty list of values.*", text)
+        if match:
+            yield "compare", self.subject(match["s"]), "not_in" if match["neg"] == "none" else "in", []
+        match = re.fullmatch(
+            r"(?P<s>.+?) (?:is|are|was) (?P<neg>none|one) of (?:these|the following|these values|the values)"
+            r"(?: values)?:? (?P<v>" + LIST + r")", text)
+        if match:
+            yield ("compare", self.subject(match["s"]), "not_in" if match["neg"] == "none" else "in",
+                   self.values(match["v"]))
+
+        for match in NUMERIC.finditer(text):
+            number = int(match["a"] if match["a"] is not None else match["b"])
+            op = COMPARATORS[match["pre"] or match["post"]]
+            unit = (match["unit"] or "").strip()
+            keep = " minutes ago " if unit == "minutes ago" else (" minutes " if unit == "minutes" else " ")
+            remainder = text[:match.start()] + keep + text[match.end():]
+            subject = " ".join(remainder.split())
+            subject = re.sub(r"\s+(?:taka)\b", "", subject)
+            yield "compare", self.subject(subject), op, number
+
+        for match in re.finditer(r"\b(?P<verb>is not equal to|is something other than|does not equal|"
+                                 r"is equal to|equals|is|was|are)\b ", text):
+            ok, value = self.value(text[match.end():])
+            if not ok:
+                continue
+            negative = match["verb"] in {"is not equal to", "is something other than", "does not equal"}
+            yield "compare", self.subject(text[:match.start()]), "neq" if negative else "eq", value
+
+        # A bare boolean statement: "it's a transfer to a payee they have never paid before".
+        fact = bind(text)
+        if fact in BOOLEAN_FACTS:
+            yield "bool", fact, "eq", True
+
+
+# --------------------------------------------------------------------- entry ----
 
 @lru_cache(maxsize=1024)
 def compile_text(spoken):
@@ -157,42 +403,15 @@ def compile_text(spoken):
             raise CompilationError("Malformed quoted literal") from exc
         return key
 
-    text = " ".join(QUOTED.sub(shield, spoken).lower().replace("’", "'").split())
-    stop = STOP.search(text)
-    if not stop:
-        raise CompilationError("Missing stop instruction")
-    clause = text[:stop.start()].strip(" ,.")
-    outcome = OUTCOME.match(clause)
-    if outcome:
-        prefix = re.match(
-            r"\s+when\s+(?:(?:three|four|five|[0-9]+) things(?: come together)?:\s*)?",
-            clause[outcome.end():],
-        )
-        if not prefix:
-            raise CompilationError("Missing condition after outcome")
-        when = clause[outcome.end() + prefix.end():]
-    else:
-        outcome = OUTCOME.search(clause)
-        if not outcome or not clause.startswith("if ") or outcome.end() != len(clause):
-            raise CompilationError("Unsupported outcome")
-        when = re.sub(r"(?:,\s*|\s+)(?:then\s+)?$", "", clause[3:outcome.start()])
-
-    when = re.sub(r"\band on top of both of those\s+", "and ", when)
-    when = re.sub(
-        r"\((?:a )?transfers?, mfs cash-outs?, card payments?(?:,)? (?:or|and) bill payments?\)",
-        "(four outgoing types)", when,
-    )
-    idioms = r"no more than|at least|more than|less than|or more|or less|or null"
-    when = re.sub(r"\b(?:" + idioms + r")\b", lambda match: match[0].replace(" ", "_"), when)
-    return {
-        "when": condition(when, literals),
-        "then": {
-            "decision": outcome["decision"].upper(),
-            "reason": REASONS[outcome["reason"]],
-            "freeze": outcome["freeze"] is not None,
-        },
-        "stop": stop[1] == "don't check any further rules",
-    }
+    text = spoken.replace("“", '"').replace("”", '"')
+    text = QUOTED.sub(shield, text)
+    text = text.lower().replace("’", "'").replace("‘", "'")
+    text = " ".join(text.split())
+    condition, outcome, stop = split_outcome(text)
+    tree = Parser(literals).parse(normalise(condition))
+    if tree is None:
+        raise CompilationError("Unsupported condition")
+    return {"when": tree, "then": outcome, "stop": stop}
 
 
 def compile_ruleset(ruleset):
@@ -204,5 +423,7 @@ def compile_ruleset(ruleset):
         rules = [{"id": rule["id"], **compile_text(rule["text"])} for rule in enabled]
         keys = sorted({key for rule in rules for key in dependencies(rule["when"])})
         return {"rules": rules, "keys": keys}
-    except (KeyError, TypeError, RecursionError) as exc:
+    except CompilationError:
+        raise
+    except Exception as exc:  # Any parser defect must become a 422, never a failed night.
         raise CompilationError("Malformed or unsupported ruleset") from exc
