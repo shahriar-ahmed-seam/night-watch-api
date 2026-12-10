@@ -20,10 +20,20 @@ class Pending:
     admission: asyncio.Future | None = None
 
 
+def replay(saved, payload):
+    if saved is None:
+        return error("STALE_SEQ", 409)
+    previous, reply = saved
+    return reply if previous == payload else error("PAYLOAD_MISMATCH", 409)
+
+
 class Session:
-    def __init__(self, session_id, journal, next_seq=1, ledger: Ledger | None = None, events=()):
+    def __init__(
+        self, session_id, journal, on_end, next_seq=1, ledger: Ledger | None = None, events=(), ended=False
+    ):
         self.id = session_id
         self.journal = journal
+        self.on_end = on_end
         self.next_seq = next_seq
         self.ledger = ledger
         self.history = History(events)
@@ -31,6 +41,7 @@ class Session:
         self.changed = asyncio.Event()
         self.worker: asyncio.Task | None = None
         self.failed = False
+        self.ended = ended
 
     def recover_pending(self, payload, arrival):
         event = json.loads(payload)
@@ -59,15 +70,14 @@ class Session:
         payload = encode(event)
         if seq < self.next_seq:
             saved = await self.journal.run(self.journal.lookup, self.id, seq)
-            if saved is None:
-                return error("STALE_SEQ", 409)
-            previous, reply = saved
-            return reply if previous == payload else error("PAYLOAD_MISMATCH", 409)
+            return replay(saved, payload)
         if seq in self.pending:
             pending = self.pending[seq]
             if pending.payload != payload:
                 return error("PAYLOAD_MISMATCH", 409)
         else:
+            if self.ended:
+                return error("INVALID_FIELD")
             deadline = self.gap_deadline(seq)
             if deadline is not None and arrival >= deadline:
                 return error("STALE_SEQ", 409)
@@ -107,14 +117,18 @@ class Session:
                     if known is not None:
                         referenced = json.loads(known[0])
                 ledger, reply = transition(self.ledger, pending.event, self.history, referenced)
+                ended = self.ended or pending.event["type"] == "SESSION_END"
                 await self.journal.run(
-                    self.journal.commit, self.id, seq, pending.payload, ledger, reply
+                    self.journal.commit, self.id, seq, pending.payload, ledger, reply, ended
                 )
                 self.ledger = ledger
+                self.ended = ended
                 self.history.append(pending.event)
                 self.next_seq = seq + 1
                 del self.pending[seq]
                 pending.reply.set_result(reply)
+            if self.ended:
+                self.on_end(self.id)
         except Exception:
             log.exception("Session journal or transition failed")
             self.failed = True
@@ -131,27 +145,44 @@ class NightWatch:
         self.journal = journal
         sessions, pending = recovered
         self.sessions = {
-            session_id: Session(session_id, journal, next_seq, ledger, events)
-            for session_id, next_seq, ledger, events in sessions
+            session_id: Session(session_id, journal, self.discard, next_seq, ledger, events, ended)
+            for session_id, next_seq, ledger, events, ended in sessions
         }
         for session_id, payload, arrival in pending:
             session = self.sessions.get(session_id)
             if session is None:
-                session = Session(session_id, journal)
+                session = Session(session_id, journal, self.discard)
                 self.sessions[session_id] = session
             session.recover_pending(payload, arrival)
         for session in self.sessions.values():
             session.start_worker()
 
+    def discard(self, session_id):
+        del self.sessions[session_id]
+
     async def submit(self, event, arrival):
         session_id = event["session_id"]
         session = self.sessions.get(session_id)
         if session is None:
-            if event["type"] != "SESSION_START":
-                return error("UNKNOWN_SESSION")
-            session = Session(session_id, self.journal)
-            self.sessions[session_id] = session
-        elif session.ledger is None and event["type"] != "SESSION_START":
+            archived = await self.journal.run(
+                self.journal.lookup_ended, session_id, event["seq"],
+                event.get("account_id"), internal_recipient(event),
+            )
+            # Another request can register this session while the lookup is queued.
+            session = self.sessions.get(session_id)
+            if session is None:
+                if archived is not None:
+                    next_seq, accounts_valid, saved = archived
+                    if not accounts_valid:
+                        return error("UNKNOWN_ACCOUNT")
+                    if event["seq"] >= next_seq:
+                        return error("INVALID_FIELD")
+                    return replay(saved, encode(event))
+                if event["type"] != "SESSION_START":
+                    return error("UNKNOWN_SESSION")
+                session = Session(session_id, self.journal, self.discard)
+                self.sessions[session_id] = session
+        if session.ledger is None and event["seq"] != 1:
             return error("UNKNOWN_SESSION")
         return await session.submit(event, arrival)
 

@@ -16,21 +16,10 @@ import re
 from functools import lru_cache
 
 from .evaluator import dependencies
+from .rule_contract import SPOKEN_REASONS, CompilationError, validate_outcome, validate_rule
 from .vocabulary import bind, bind_enum
 
-
-class CompilationError(ValueError):
-    pass
-
-
-REASONS = {
-    "account takeover": "ACCOUNT_TAKEOVER",
-    "mule activity": "MULE_ACTIVITY",
-    "social engineering scam": "SOCIAL_ENGINEERING_SCAM",
-    "card testing": "CARD_TESTING",
-    "dormant reactivation": "DORMANT_REACTIVATION",
-    "no fraud reason": "NONE",
-}
+REASONS = SPOKEN_REASONS
 QUOTED = re.compile(r'"(?:[^"\\]|\\.)*"')
 DECISION = re.compile(r"\b(approve|hold|decline) (?:it|the (?:payment|transfer|event|transaction))\b")
 REASON = re.compile(r"\b(?:as an?|as|with) (" + "|".join(REASONS) + r")\b")
@@ -432,16 +421,37 @@ def flatten(node):
     return node
 
 
-def compile_ruleset(ruleset):
+def compile_ruleset(ruleset, *, translate=None):
+    translate = compile_text if translate is None else translate
     try:
-        enabled = sorted(
-            (rule for rule in ruleset["rules"] if rule["enabled"]),
-            key=lambda rule: (rule["priority"], rule["id"]),
-        )
-        rules = [{"id": rule["id"], **compile_text(rule["text"])} for rule in enabled]
+        enabled = []
+        seen = set()
+        if not isinstance(ruleset["rules"], list):
+            raise CompilationError("Expected a rules list")
+        for rule in ruleset["rules"]:
+            active = rule["enabled"]
+            if type(active) is not bool:
+                raise CompilationError("The enabled flag must be boolean")
+            if not active:
+                continue
+            rule_id, priority, text = rule["id"], rule["priority"], rule["text"]
+            if not isinstance(rule_id, str) or type(priority) is not int or not isinstance(text, str):
+                raise CompilationError("Invalid enabled rule metadata")
+            if rule_id in seen:
+                raise CompilationError("Duplicate enabled rule ID")
+            seen.add(rule_id)
+            enabled.append((priority, rule_id, text))
+        rules = [
+            {"id": rule_id, **validate_rule(translate(text))}
+            for _, rule_id, text in sorted(enabled)
+        ]
         keys = sorted({key for rule in rules for key in dependencies(rule["when"])})
         return {"rules": rules, "keys": keys}
     except CompilationError:
         raise
     except Exception as exc:  # Any parser defect must become a 422, never a failed night.
         raise CompilationError("Malformed or unsupported ruleset") from exc
+
+
+def ruleset_default(ruleset):
+    return validate_outcome(ruleset.get("default"))
