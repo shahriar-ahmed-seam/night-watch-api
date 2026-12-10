@@ -392,11 +392,15 @@ class Parser:
             yield "compare", self.subject(subject), op, number
 
         for match in re.finditer(r"\b(?P<verb>is not equal to|is something other than|does not equal|"
-                                 r"is equal to|equals|is|was|are)\b ", text):
+                                 r"is not exactly|was not exactly|"
+                                 r"is equal to|is exactly|was exactly|equals|is|was|are)\b ", text):
             ok, value = self.value(text[match.end():])
             if not ok:
                 continue
-            negative = match["verb"] in {"is not equal to", "is something other than", "does not equal"}
+            negative = match["verb"] in {
+                "is not equal to", "is something other than", "does not equal",
+                "is not exactly", "was not exactly",
+            }
             yield "compare", self.subject(text[:match.start()]), "neq" if negative else "eq", value
 
         # A bare boolean statement: "it's a transfer to a payee they have never paid before".

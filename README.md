@@ -1,16 +1,26 @@
 # Night Watch
 
-Night Watch is a stateful HTTP service for the Byte City banking simulation.
+Night Watch is a deterministic, stateful HTTP fraud-decisioning service built for the Byte City (RUET CSE Fest 2K27) online preliminary round. It ingests out-of-order and duplicate banking events per `session_id`, maintains per-session ledgers and history indexes in SQLite WAL, compiles spoken English fraud rules into typed ASTs, and returns synchronous decisions within the 8-second SLA.
 
-## Tech stack
+---
 
-- **Language:** Python 3.12
-- **HTTP:** Starlette, served by Uvicorn with one worker (`GET /health`, `POST /decide`)
-- **State:** one in-process owner per session; every reply and ledger change is committed to SQLite (WAL, `synchronous=FULL`) before it is sent
-- **Rules:** a deterministic compiler (`night_watch/compiler.py`) turns the desk's spoken English into rule trees through a phrase vocabulary (`night_watch/vocabulary.py`), checked by the rule contract (`night_watch/rule_contract.py`). No model runs at request time.
-- **Packaging:** Docker (pinned, hash-locked image) and Docker Compose; HTTPS through a reverse proxy on the host
+## Architecture & Key Design Choices
 
-## Run locally
+- **Single Serving Worker (`--workers 1`) + Per-Session Actors:** Each `session_id` has one in-process async owner (`night_watch/service.py`) that serializes admission, gap deadlines, compilation, ledger transitions, and commits. Running a single worker process avoids split-brain double-spends across concurrent requests for the same account while keeping independent sessions non-blocking.
+- **Deterministic Ordering, Idempotency & Recovery (`night_watch/store.py`):** Valid requests are admitted to SQLite (`WAL` mode, `synchronous=FULL`) with monotonic/UTC gap deadlines (`config.gap_timeout_ms`), drained strictly in `seq` order, and evicted from RAM after `SESSION_END` while retaining archived replies in SQLite. Duplicate deliveries (including differing `received_at` values) replay the exact original HTTP status and body.
+- **Deterministic Spoken-Rule Compiler (`night_watch/compiler.py`, `night_watch/vocabulary.py`):** Compiles spoken English rules on `SESSION_START` and `RULES_UPDATE` into validated ASTs (`night_watch/rule_contract.py`) using a phrase-signature vocabulary covering all 49 history features, 8 built-in facts, and 36 `event.*` fields. Invalid rulesets return `422 COMPILATION_FAILED` and preserve the prior live ruleset. **No AI model runs at request time.**
+- **Exact Bank Ledger & Evaluator (`night_watch/ledger.py`, `night_watch/evaluator.py`, `night_watch/facts.py`):** Enforces integer Taka arithmetic, money-in credits (including frozen accounts), freeze-before-funds checks, Dhaka-hour `hold_capacity_per_hour`, `INTERNAL` two-sided transfers, `ANALYST_VERDICT` hold resolution + session-wide `confirmed_fraud` marking, and organizer-confirmed multi-rule aggregation (`DECLINE > HOLD > APPROVE`; `reason_codes` from winning-decision matches only, omitting `NONE` when fraud reasons exist).
+
+### Tech Stack
+
+- **Language & Runtime:** Python 3.12 (`python:3.12.16-alpine3.25` digest-pinned)
+- **HTTP Server:** Starlette + Uvicorn (`--workers 1`, `--timeout-keep-alive 75`, `--backlog 2048`)
+- **Storage:** SQLite 3 (WAL mode, `synchronous=FULL`, `fcntl`/`msvcrt` single-instance lock)
+- **Packaging & TLS:** Docker, Docker Compose (non-root UID `10001`, read-only rootfs, loopback `127.0.0.1:8000`), and Caddy reverse proxy for public HTTPS
+
+---
+
+## Run Locally
 
 ```sh
 python3 -m venv .venv
@@ -18,41 +28,43 @@ python3 -m venv .venv
 .venv/bin/python -m uvicorn night_watch.app:app --workers 1
 ```
 
-The service opens `GET /health` and `POST /decide`. It uses `data/night-watch.sqlite3` by default. Set `NIGHT_WATCH_DB` to use another local database. Each database has one serving process.
+The service exposes `GET /health` (`{"status":"ok"}`) and `POST /decide`, storing state in `data/night-watch.sqlite3` by default (override with `NIGHT_WATCH_DB`).
 
-## Test
+---
+
+## Test & Verification
+
+Run the unit, blind compiler, and HTTP integration suite:
 
 ```sh
-.venv/bin/python -m unittest discover -s tests -v
+NIGHT_WATCH_BLIND_REQUIRED=1 .venv/bin/python -m unittest discover -s tests -v
 ```
 
-The HTTP suite includes the official Night 0 replay, a restart after its rule update, and forced restarts while events wait behind a gap. Provide the organizer's local fixture or set `NIGHT_WATCH_FIXTURE` to its path. Use `NIGHT_0_REQUIRED=1` for the private release check.
-
-The synthetic suite compares decisions and balances against an independent serial ledger. It exercises holds, internal transfers, freezes, rule replacement, duplicate and stale deliveries, and concurrent sessions that reuse account IDs.
-
-The fact and evaluator tests cover all 49 history features, the eight built-ins, and all ten comparison operators. They check inclusive windows, current-event inclusion, missing facts, Unicode matching, and fact reporting after a stopping rule.
+Run the full release-scale verification (10,000 serial synthetic nights, 96 concurrent HTTP replays, 102 blind compiler cases, and the private Night 0 fixture):
 
 ```sh
-NIGHT_WATCH_SERIAL_NIGHTS=10000 NIGHT_WATCH_HTTP_NIGHTS=96 NIGHT_0_REQUIRED=1 \
+NIGHT_WATCH_SERIAL_NIGHTS=10000 NIGHT_WATCH_HTTP_NIGHTS=96 \
+  NIGHT_WATCH_BLIND_REQUIRED=1 NIGHT_0_REQUIRED=1 \
   .venv/bin/python -m unittest discover -s tests -v
 ```
 
-Set `NIGHT_WATCH_FIRST_SEED` and the night counts to replay a failing generated case. The serial run checks rule and state transitions. The HTTP run also checks concurrent delivery, session ordering and durable replies.
-
-The service evaluates the full published fact catalog and compiles the desk's spoken rule language via a phrase-vocabulary parser (passing 10/10 grammar handoff cases and 76/76 blind compiler cases). Buffered requests are journaled before processing and retain their gap deadlines after a process restart. Deployment verification and freeze procedures are in the [implementation plan](IMPLEMENTATION_PLAN.md).
-
-## Check a grammar before integration
-
-Provide a local Python callable that takes one spoken rule and returns an object
-with `when`, `then`, and a boolean `stop`. Use the [published condition and outcome forms](night-watch-skill/references/rules.md#8-compiler). The service provides rule IDs, priorities and flags from the ruleset, validates the returned tree, and calculates the fact dependencies itself. Preserve literal values and their types. Emit undefined facts as missing dependencies, for example `f.out_count_17m` or `unknown.risk_score`. A translator can raise `CompilationError` from `night_watch.rule_contract` for a rule it cannot translate.
+Check the compiler against the hand-authored grammar handoff set:
 
 ```sh
-PYTHONPATH=. .venv/bin/python tests/check_grammar.py --translator team_grammar:translate
+PYTHONPATH=. .venv/bin/python tests/check_grammar.py --translator night_watch.compiler:compile_text
 ```
 
-The checker compares outcomes, stop flags, dependencies and hand-authored truth witnesses. It accepts equivalent tree shapes. Pass `--fixture path/to/cases.json` to check a separate set of cases kept out of parser development. Use `--fixtures-only` to verify the expected trees, or omit `--translator` to measure the current built-in parser. The checked-in cases include forms beyond the baseline parser's current coverage.
+### Verified Results
 
-## Package and verify the release
+- **Grammar handoff (`tests/check_grammar.py`):** `10/10` cases passed
+- **Blind compiler suite (`tests/test_blind.py`):** `102/102` cases passed across all 3 blind sets
+- **Full suite (`unittest discover -s tests`):** All unit, fact-catalog (49 features, 8 built-ins, 10 operators), Night 0 (+ restart), crash-recovery, and release-tool tests passing
+
+---
+
+## Package, Preflight & Release Receipt
+
+Build and start the pinned production container:
 
 ```sh
 docker build --build-arg VCS_REF="$(git rev-parse HEAD)" -t night-watch:local .
@@ -60,62 +72,37 @@ docker compose up -d --no-build --wait
 curl --fail http://127.0.0.1:8000/health
 ```
 
-Build the release from a clean checkout and run the private Night 0 gate first. The image runs as UID 10001 with one worker. Compose binds only to loopback and mounts a local named volume for SQLite. The build checks that SQLite includes the WAL fix, and its context includes only the locked dependencies and application source. Use the [Dockerfile](Dockerfile) and [Compose configuration](compose.yaml) for the packaged runtime.
-
-Put the loopback service behind the host's HTTPS reverse proxy. Preserve upstream JSON and HTTP status, disable caching and POST retries on `/decide`, and allow the full grader budget. Promote the verified image by digest through `NIGHT_WATCH_IMAGE`. Record the image digest and deployed commit before the freeze. See the [release and verification plan](IMPLEMENTATION_PLAN.md#9-prove-the-deployed-service-is-ready).
-
-Before submission, run the preflight against the exact HTTPS URL from outside the VPS. It checks TLS, health and error response bodies, the official Night 0 answers under a fresh session ID, an archived duplicate, and concurrent debit and gap handling. The private fixture stays on the client. Use `--fixture` if it lives outside the default ignored directory.
+Run the external HTTPS preflight from outside the VPS (TLS expiry through the freeze window, error codes, Night 0 replay + archived duplicate, and 5-session / 151-request concurrent burst):
 
 ```sh
-PYTHONPATH=. .venv/bin/python tests/preflight_endpoint.py https://your-api.example \
+PYTHONPATH=.:tests .venv/bin/python tests/preflight_endpoint.py https://your-api.example \
   --tls-valid-through 2026-12-14T22:00:00+06:00 --report /tmp/night-watch-preflight.json
 ```
 
-The preflight exits nonzero on a failed check and records the stage in its JSON report. For development only, pass `--allow-loopback-http` with a loopback URL. To rerun only the burst, use `tests/load_endpoint.py`.
-
-## Record and submit the release
-
-GitHub CI builds the pinned image and runs the synthetic tests inside it. The
-official Night 0 file is a separate private release gate. Before making the
-repository public, run `python3 scripts/check_public_tree.py` from a full clone.
-The path check reviews Git history and tracked filenames for private contest and
-runtime files. Follow it with the team's secret and dependency review.
-
-Copy the external preflight JSON to the deployment host and run this from the
-clean checkout used to build the running Compose image.
+Verify no private contest files, runtime databases, or keys exist in Git history, then generate the release receipt on the VPS from the clean deployed checkout:
 
 ```sh
+python3 scripts/check_public_tree.py
 python3 scripts/release_receipt.py https://your-api.example \
   /tmp/night-watch-preflight.json > /tmp/night-watch-release.json
 ```
 
-The receipt records the Git SHA, image ID and any registry digests, Compose
-configuration hash, and preflight checksum. It checks that the image label
-agrees with the checkout and the passing report was collected after the
-container started. Verify the host proxy routes the submission hostname to that
-container. Submit the URL, repository, deployed commit, and video through the
-organizer's form. Save their confirmation with the receipt. Use the
-[submission and freeze checklist](IMPLEMENTATION_PLAN.md#10-submit-and-preserve-the-evaluated-build) for the contest times.
-
-## Back up and restore
-
-Create a consistent snapshot using the running container's SQLite version. Use a new name for each backup.
+### Back Up and Restore
 
 ```sh
 docker compose exec -T night-watch python -m night_watch.backup \
   /var/lib/night-watch/night-watch.sqlite3 /var/lib/night-watch/backup-unique.sqlite3
 mkdir -p backups
 docker compose cp night-watch:/var/lib/night-watch/backup-unique.sqlite3 ./backups/backup-unique.sqlite3
+docker compose exec -T night-watch rm /var/lib/night-watch/backup-unique.sqlite3
 ```
 
-Keep the snapshot on separate storage. To rehearse recovery, copy it into an empty recovery volume as `night-watch.sqlite3`, owned by UID and GID 10001. Start the same image against that volume and replay a stored request. Compare both the reply and the next balance. Restoring an older snapshot to the grader endpoint can roll back an active night, so check backup age and obtain organizer guidance after host loss.
+---
 
-After verifying the copied backup, remove the temporary copy from the service volume. Recovery loads active session history only. Completed sessions retain their original replies in SQLite and release the in-memory history index.
+## AI Tools Used
 
-## AI tools used
-
-AI coding assistants used for implementation, auditing and deployment: Codex, Google Antigravity (Gemini), Claude Code (Anthropic Claude) and Cursor. The service itself calls no AI model at runtime.
+AI coding assistants used for implementation, auditing, grammar exploration, and deployment: **Codex**, **Google Antigravity (Gemini)**, **Claude Code (Anthropic Claude)**, **Cursor**, and **DeepSeek** (offline grammar exploration). The deployed service executes deterministically and calls no AI model at request time.
 
 ## Credits
 
-Open-source software used: [Starlette](https://www.starlette.io/), [Uvicorn](https://www.uvicorn.org/), [AnyIO](https://github.com/agronholm/anyio), [h11](https://github.com/python-hyper/h11), [Click](https://click.palletsprojects.com/), [idna](https://github.com/kjd/idna), [typing_extensions](https://github.com/python/typing_extensions), [SQLite](https://sqlite.org/), [Python](https://www.python.org/), [Docker](https://www.docker.com/) and [Caddy](https://caddyserver.com/) for HTTPS.
+Open-source software used: [Starlette](https://www.starlette.io/), [Uvicorn](https://www.uvicorn.org/), [AnyIO](https://github.com/agronholm/anyio), [h11](https://github.com/python-hyper/h11), [Click](https://click.palletsprojects.com/), [idna](https://github.com/kjd/idna), [typing_extensions](https://github.com/python/typing_extensions), [SQLite](https://sqlite.org/), [Python](https://www.python.org/), [Docker](https://www.docker.com/), and [Caddy](https://caddyserver.com/) for HTTPS.

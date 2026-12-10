@@ -223,6 +223,16 @@ class VocabularyTests(unittest.TestCase):
                 {"fact": "txn.geo_is_home", "op": "eq", "value": False},
                 "HOLD",
             ),
+            (
+                'If what kind of bill is exactly "ELECTRICITY", approve it with no fraud reason, and keep checking the rest.',
+                {"fact": "event.biller_category", "op": "eq", "value": "ELECTRICITY"},
+                "APPROVE",
+            ),
+            (
+                "If the amount is not exactly 777 Taka, decline it as card testing, and keep checking the rest.",
+                {"fact": "event.amount", "op": "neq", "value": 777},
+                "DECLINE",
+            ),
         ]
         for text, expected_when, expected_decision in cases:
             with self.subTest(text=text):
