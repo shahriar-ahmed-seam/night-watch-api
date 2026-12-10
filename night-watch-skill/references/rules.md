@@ -10,7 +10,7 @@ If `SESSION_START` returns `422`, the night exists, the accounts exist, and ther
 
 Sort enabled rules by `priority` ascending, then by `id` ascending in Unicode code-point order. Do not case-fold ids. Skip `enabled: false` completely: it cannot match, it cannot stop the scan, and its facts are not reported.
 
-Combine matched decisions and reasons using the provisional policy in plan §8. Keep ordered matches, reasons and freeze evidence distinct. The PDFs specify rule order and stopping. The release team records any organizer clarification in the plan.
+Combine matched rules as the organizer confirmed (plan §8). The decision is the strictest matched decision, `DECLINE > HOLD > APPROVE`. `reason_codes` holds the reasons of only those matched rules whose decision equals that winning decision, in evaluation order and deduplicated, with `NONE` dropped unless it is the only one. `matched_rules` still lists every matched rule in evaluation order. A freeze needs a final `DECLINE` and a matched `DECLINE` rule that freezes. The PDFs specify rule order and stopping.
 
 `stop: false` does not undo the match. `stop: true` on a rule that did not match does nothing.
 

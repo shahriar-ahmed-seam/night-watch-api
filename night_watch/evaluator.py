@@ -79,7 +79,7 @@ def evaluate(ledger, event, history):
     if not matched:
         return Evaluation(ledger.default["decision"], [ledger.default["reason"]], [], False, facts)
 
-    # Provisional match aggregation from plan §8.
+    # Organizer-confirmed aggregation (plan section 8): strictest decision; reasons only from rules with that decision.
     outcomes = [rule["then"] for rule in matched]
     decision = max((outcome["decision"] for outcome in outcomes), key=SEVERITY.__getitem__)
     reasons = list(dict.fromkeys(
