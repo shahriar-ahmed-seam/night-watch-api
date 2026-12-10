@@ -8,10 +8,10 @@ import unittest
 from collections import Counter
 
 from night_watch.compiler import CompilationError, compile_text
-from tests import blind_rules, blind_rules_2
+from tests import blind_rules, blind_rules_2, blind_rules_3
 from tests.blind_rules import actual, expected
 
-CASES = blind_rules.CASES + blind_rules_2.CASES
+CASES = blind_rules.CASES + blind_rules_2.CASES + blind_rules_3.CASES
 
 
 def score():
