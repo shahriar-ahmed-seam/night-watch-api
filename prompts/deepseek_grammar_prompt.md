@@ -1,3 +1,5 @@
+> **Superseded.** `night_watch/compiler.py` was rebuilt on `night_watch/vocabulary.py` and passes both blind sets (`tests/test_blind.py`). §0 below describes the old seven-shape compiler. Use this prompt only to generate *extra test cases* (Artifact 4); do not drop a generated `grammar.py` over the current parser.
+
 # Task: design a deterministic grammar for a spoken fraud-rule language
 
 You are designing the parser for a bank's fraud-rule engine. A risk desk speaks each rule in English. Our service must turn each text into exactly one compiled rule tree, deterministically, with plain Python 3.12 (standard library only: `re`, `unicodedata`, `json`). No LLM runs at parse time. Your job is to produce the **grammar, the lexicon and a test corpus** that our Python parser will implement.

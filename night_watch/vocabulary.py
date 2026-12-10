@@ -80,10 +80,16 @@ DISTINCT_FIELDS = [
     ("account_id", r"\baccounts?\b|\bsenders?\b|\bpayers?\b"),
 ]
 
+THIS = r"(?:this|the current|the present) (?:one|event|payment|transfer|cash[- ]?out|card payment|bill payment)"
+EXCLUDED = re.compile(
+    r"\b(?:not (?:counting|including)|excluding|without|apart from|other than|except(?: for)?) " + THIS + r"\b|"
+    r"\b" + THIS + r" (?:is not|isn't|does not|doesn't|not) (?:included|counted|count)\b"
+)
 CURRENT = re.compile(
-    r"\bincluding (?:this|the current) (?:one|event|payment|transfer|cash[- ]?out|card payment)\b|"
-    r"\b(?:this|the current) (?:one|event|payment|transfer|cash[- ]?out|card payment) (?:also )?counts?\b|"
-    r"\bcounting (?:this|the current) (?:one|event|payment)\b"
+    r"\b(?:including|counting|plus|with|along with|together with) " + THIS + r"\b|"
+    r"\b" + THIS + r" (?:is |being )?(?:included|counted)\b|"
+    r"\b" + THIS + r" (?:also |too )?(?:counts?|counting)\b|"
+    r"\b" + THIS + r" (?:as well|too)\b"
 )
 WINDOW = re.compile(r"\b(?:in|during|over) the (?:last |past )?(-?[0-9]+) minutes\b|"
                     r"\b(-?[0-9]+) minutes before\b")
@@ -178,7 +184,7 @@ def feature_attributes(text):
     key = first_key(text)
     if kind == "distinct" and measured == "account_id" and "TRANSFER" in types and key == "account_id":
         key = "counterparty.account_id"
-    include = bool(CURRENT.search(text))
+    include = bool(CURRENT.search(EXCLUDED.sub(" ", text)))
     return (kind, measured, types, key, window, include, filter_label), None
 
 
