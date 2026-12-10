@@ -2,6 +2,14 @@
 
 Night Watch is a stateful HTTP service for the Byte City banking simulation.
 
+## Tech stack
+
+- **Language:** Python 3.12
+- **HTTP:** Starlette, served by Uvicorn with one worker (`GET /health`, `POST /decide`)
+- **State:** one in-process owner per session; every reply and ledger change is committed to SQLite (WAL, `synchronous=FULL`) before it is sent
+- **Rules:** a deterministic compiler (`night_watch/compiler.py`) turns the desk's spoken English into rule trees through a phrase vocabulary (`night_watch/vocabulary.py`), checked by the rule contract (`night_watch/rule_contract.py`). No model runs at request time.
+- **Packaging:** Docker (pinned, hash-locked image) and Docker Compose; HTTPS through a reverse proxy on the host
+
 ## Run locally
 
 ```sh
@@ -104,4 +112,10 @@ Keep the snapshot on separate storage. To rehearse recovery, copy it into an emp
 
 After verifying the copied backup, remove the temporary copy from the service volume. Recovery loads active session history only. Completed sessions retain their original replies in SQLite and release the in-memory history index.
 
-AI tools used for implementation and auditing: Codex and Google Antigravity (Gemini).
+## AI tools used
+
+AI coding assistants used for implementation, auditing and deployment: Codex, Google Antigravity (Gemini), Claude Code (Anthropic Claude) and Cursor. The service itself calls no AI model at runtime.
+
+## Credits
+
+Open-source software used: [Starlette](https://www.starlette.io/), [Uvicorn](https://www.uvicorn.org/), [AnyIO](https://github.com/agronholm/anyio), [h11](https://github.com/python-hyper/h11), [Click](https://click.palletsprojects.com/), [idna](https://github.com/kjd/idna), [typing_extensions](https://github.com/python/typing_extensions), [SQLite](https://sqlite.org/), [Python](https://www.python.org/), [Docker](https://www.docker.com/) and [Caddy](https://caddyserver.com/) for HTTPS.
