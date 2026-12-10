@@ -171,6 +171,65 @@ class VocabularyTests(unittest.TestCase):
         )
         self.assertEqual(int_list_rule["when"], {"fact": "event.amount", "op": "not_in", "value": [100, 200]})
 
+    def test_keyword_table_and_list_operator_regressions(self):
+        cases = [
+            (
+                "If the customer's segment is one of these: elderly, business, hold it as social engineering scam, and keep checking the rest.",
+                {"fact": "event.customer.segment", "op": "in", "value": ["ELDERLY", "BUSINESS"]},
+                "HOLD",
+            ),
+            (
+                "If the entry mode is none of these: ONLINE, POS, hold it as card testing, and keep checking the rest.",
+                {"fact": "event.entry_mode", "op": "not_in", "value": ["ONLINE", "POS"]},
+                "HOLD",
+            ),
+            (
+                'If the city or district where this event was made is not equal to "Dhaka", hold it as account takeover, and keep checking the rest.',
+                {"fact": "event.geo", "op": "neq", "value": "Dhaka"},
+                "HOLD",
+            ),
+            (
+                "If the customer's average monthly outgoing amount in Taka is 0, hold it as dormant reactivation, and keep checking the rest.",
+                {"fact": "event.customer.avg_monthly_out", "op": "eq", "value": 0},
+                "HOLD",
+            ),
+            (
+                'If what kind of bill is equal to "ELECTRICITY", approve with no fraud reason, and keep checking the rest.',
+                {"fact": "event.biller_category", "op": "eq", "value": "ELECTRICITY"},
+                "APPROVE",
+            ),
+            (
+                "If it is an elderly customer, decline as social engineering scam, and don't check any further rules.",
+                {"fact": "event.customer.segment", "op": "eq", "value": "ELDERLY"},
+                "DECLINE",
+            ),
+            (
+                "If the customer is in the expat family segment, hold it as social engineering scam, and keep checking the rest.",
+                {"fact": "event.customer.segment", "op": "eq", "value": "EXPAT_FAMILY"},
+                "HOLD",
+            ),
+            (
+                "If how many days ago, counted on a calendar in Dhaka, the customer first paid this payee is 7 or less, hold it as social engineering scam, and keep checking the rest.",
+                {"fact": "counterparty.first_seen_days", "op": "lte", "value": 7},
+                "HOLD",
+            ),
+            (
+                "If the full minutes that had passed, when this event happened, since this customer last added this payee as a beneficiary is 30 or less, hold it as account takeover, and keep checking the rest.",
+                {"fact": "counterparty.mins_since_beneficiary_add", "op": "lte", "value": 30},
+                "HOLD",
+            ),
+            (
+                "If whether geo is exactly customer home geo is false, hold it as account takeover, and keep checking the rest.",
+                {"fact": "txn.geo_is_home", "op": "eq", "value": False},
+                "HOLD",
+            ),
+        ]
+        for text, expected_when, expected_decision in cases:
+            with self.subTest(text=text):
+                compiled = compile_text(text)
+                self.assertEqual(compiled["when"], expected_when)
+                self.assertEqual(compiled["then"]["decision"], expected_decision)
+
 
 if __name__ == "__main__":
     unittest.main()

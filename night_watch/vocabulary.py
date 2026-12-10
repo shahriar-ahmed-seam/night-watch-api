@@ -210,7 +210,8 @@ DIRECT = [
     ("txn.geo_is_home", r"(?:event|payment|transfer|cash[- ]?out)?\s?(?:was )?made in the customer's home "
                         r"(?:city|district|city or district)|"
                         r"place (?:of (?:the|this) (?:event|payment) )?is (?:exactly )?the customer's home "
-                        r"(?:city|district|city or district)|it happened in the customer's home (?:city|district)"),
+                        r"(?:city|district|city or district)|it happened in the customer's home (?:city|district)|"
+                        r"geo is (?:exactly )?customer(?:'s)? home geo"),
     ("txn.amount_pct_of_monthly_avg",
      r"amount as a percentage of (?:the customer's )?(?:average monthly outgoing|monthly average)"
      r"(?: amount)?|percentage of (?:the customer's )?average monthly outgoing(?: amount)? "
@@ -222,13 +223,16 @@ DIRECT = [
                             r"(?:have|has|had) never (?:paid|sent (?:money )?to)(?: before)?|"
                             r"(?:(?:this |it )?is |it's |this is |it is )?a (?:transfer|payment) to a new payee"),
     ("counterparty.first_seen_days",
-     r"(?:number of )?days (?:ago|since) (?:the customer|they|this customer) first paid (?:this|the) payee"),
+     r"(?:how many |number of )?days (?:ago|since)(?:,? counted on a calendar in dhaka,?)? "
+     r"(?:the customer|they|this customer) first paid (?:this|the) payee"),
     ("counterparty.confirmed_fraud",
      r"payee (?:has been|is|was) confirmed (?:as )?(?:a )?fraudster(?: by the (?:bank's )?analysts)?|"
      r"(?:bank's )?analysts have confirmed (?:this|the) payee as a fraudster"),
     ("counterparty.mins_since_beneficiary_add",
      r"(?:number of )?(?:full |whole )?minutes (?:since|after) (?:the customer|they|this customer) "
      r"(?:last |most recently )?(?:added|saved) (?:this|the|that) payee as a beneficiary|"
+     r"(?:full |whole )?minutes that (?:had )?passed(?:,? when this event happened,?)? since "
+     r"(?:the customer|they|this customer) (?:last |most recently )?(?:added|saved) (?:this|the|that) payee as a beneficiary|"
      r"(?:the customer|they|this customer|customer) (?:last |most recently )?(?:added|saved) (?:this|the|that) "
      r"payee as a beneficiary(?: (?:full |whole )?minutes ago)?|"
      r"(?:this|the|that) payee was (?:last )?(?:added|saved) as a beneficiary(?: by (?:the|this) customer)?"
@@ -240,10 +244,10 @@ DIRECT = [
     ("event.customer.last_active_days",
      r"(?:number of )?days since the customer was last active(?: before tonight)?"),
     ("event.customer.avg_monthly_out",
-     r"customer's average monthly outgoing(?: amount)?|average monthly outgoing(?: amount)?"),
+     r"(?:customer's )?average monthly outgoing(?: amount)?(?: in taka)?"),
     ("event.customer.home_geo", r"customer's (?:usual|home) (?:city|district|city or district)"),
     ("event.customer.id", r"customer(?: id)?"),
-    ("event.geo", r"(?:city|district|place|location) (?:where )?(?:the|this) (?:event|payment|transfer|"
+    ("event.geo", r"(?:city or district|city|district|place|location) (?:where )?(?:the|this) (?:event|payment|transfer|"
                   r"cash[- ]?out|login) (?:was made|happened)(?: from)?|event's (?:city|location)"),
     ("event.device_id", r"device(?: used)?(?: id)?"),
     ("event.rail", r"(?:transfer )?rail"),
@@ -259,7 +263,7 @@ DIRECT = [
     ("event.merchant.category", r"merchant(?:'s)? category|category of the merchant|what the merchant sells"),
     ("event.merchant.country", r"merchant(?:'s)? country|country of the merchant"),
     ("event.entry_mode", r"(?:card )?entry mode|how the card was used"),
-    ("event.biller_category", r"biller(?:'s)? category|(?:kind|type|category) of bill"),
+    ("event.biller_category", r"biller(?:'s)? category|(?:what )?(?:kind|type|category) of bill"),
     ("event.source", r"(?:salary )?source|who paid the salary|salary payer"),
     ("event.source_country", r"(?:remittance )?source country|country the remittance came from"),
     ("event.success", r"login (?:worked|succeeded|success)|whether the login (?:worked|succeeded)"),
@@ -277,17 +281,17 @@ DIRECT_COMPILED = [(key, re.compile(pattern)) for key, pattern in DIRECT]
 
 # Plain words for published enum values: (pattern, fact, value).
 ENUM_WORDS = [
-    (r"(?:the )?(?:customer is |customers? (?:who are |that are )?)?(?:an? )?elderly(?: customers?)?",
+    (r"(?:it is |it's |this is )?(?:the )?(?:customer is (?:in the )?|customers? (?:who are |that are )?)?(?:an? )?elderly(?: customers?| segment)?",
      "event.customer.segment", "ELDERLY"),
-    (r"(?:the )?(?:customer is |customers? (?:who are |that are )?)?(?:a )?students?(?: customers?)?",
+    (r"(?:it is |it's |this is )?(?:the )?(?:customer is (?:in the )?|customers? (?:who are |that are )?)?(?:a )?students?(?: customers?| segment)?",
      "event.customer.segment", "STUDENT"),
-    (r"(?:the )?(?:customer is |customers? (?:who are |that are )?)?salaried(?: customers?)?",
+    (r"(?:it is |it's |this is )?(?:the )?(?:customer is (?:in the )?|customers? (?:who are |that are )?)?salaried(?: customers?| segment)?",
      "event.customer.segment", "SALARIED"),
-    (r"(?:the )?(?:customer is |customers? (?:who are |that are )?)?(?:a )?business(?: customers?)?",
+    (r"(?:it is |it's |this is )?(?:the )?(?:customer is (?:in the )?|customers? (?:who are |that are )?)?(?:a )?business(?: customers?| segment)?",
      "event.customer.segment", "BUSINESS"),
-    (r"(?:the )?(?:customer is |customers? (?:who are |that are )?)?(?:an? )?expat famil(?:y|ies)(?: customers?)?",
+    (r"(?:it is |it's |this is )?(?:the )?(?:customer is (?:in the )?|customers? (?:who are |that are )?)?(?:an? )?expat famil(?:y|ies)(?: customers?| segment)?",
      "event.customer.segment", "EXPAT_FAMILY"),
-    (r"(?:the )?(?:customer is |customers? (?:who are |that are )?)?general(?: customers?)?",
+    (r"(?:it is |it's |this is )?(?:the )?(?:customer is (?:in the )?|customers? (?:who are |that are )?)?general(?: customers?| segment)?",
      "event.customer.segment", "GENERAL"),
     (r"(?:the customer is )?aged 60 or_more", "event.customer.age_band", "60+"),
     (r"(?:the customer is )?aged (18-25|26-35|36-45|46-59)", "event.customer.age_band", None),

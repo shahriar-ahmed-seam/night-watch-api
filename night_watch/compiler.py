@@ -24,7 +24,7 @@ QUOTED = re.compile(r'"(?:[^"\\]|\\.)*"')
 CURLY_QUOTED = re.compile(r"“([^”]*)”")
 DECISION = re.compile(
     r"\b(approve|hold|decline) (?:it|the (?:payment|transfer|event|transaction|cash[- ]?out|card payment|bill payment))\b"
-    r"|\b(hold) (?=for the analysts\b)"
+    r"|\b(approve|hold|decline) (?=(?:for the analysts|as (?:an? )?|with )\b)"
 )
 REASON = re.compile(r"\b(?:as an?|as|with) (" + "|".join(REASONS) + r")\b")
 ANALYSTS = re.compile(r"\b(?:for|to) the analysts\b")
@@ -165,6 +165,12 @@ class Parser:
             group = self.group(text)
             if group is not None:
                 return group
+        # A single list-operator leaf ("is one of these: elderly, business") must not be
+        # split on commas into an "all" chain.
+        if chain and re.search(r"\b(?:is|are|was) (?:one|none) of\b|\bcontains? any of\b", text):
+            found = self.leaf(text, allow_unknown=False)
+            if found is not None and found.get("op") in {"in", "not_in", "contains_any"}:
+                return found
         # A chain of complete conditions wins over one long leaf, so a subject phrase can
         # never swallow a following "and ..." clause.
         if chain:
