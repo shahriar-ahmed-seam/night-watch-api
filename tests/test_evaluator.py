@@ -1,7 +1,7 @@
 import unittest
 from types import SimpleNamespace
 
-from night_watch.compiler import compile_ruleset
+from night_watch.compiler import compile_ruleset, compile_text
 from night_watch.evaluator import compare, dependencies, evaluate, matches
 from night_watch.facts import History
 
@@ -9,6 +9,21 @@ from test_facts import event
 
 
 class EvaluationTests(unittest.TestCase):
+    def test_outcome_first_stop_and_either_scope(self):
+        first = compile_text(
+            "Decline it as card testing and don't check any further rules "
+            "when the amount is more than 5 Taka."
+        )
+        self.assertTrue(first["stop"])
+        self.assertTrue(matches(first["when"], {"event.amount": 6}))
+        scoped = compile_text(
+            "If either the amount is more than 5 Taka or the amount is less than 2 Taka, "
+            "and the available balance is more than 20 Taka, decline it as card testing, "
+            "and don't check any further rules."
+        )
+        self.assertFalse(matches(scoped["when"], {"event.amount": 6, "account.balance": 4}))
+        self.assertTrue(matches(scoped["when"], {"event.amount": 1, "account.balance": 21}))
+
     def test_operator_truth_table(self):
         large = 2**70
         cases = [

@@ -3,9 +3,7 @@ import fcntl
 import json
 import sqlite3
 import time
-from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict
 from pathlib import Path
 
 from .events import encode
@@ -38,7 +36,8 @@ class Journal:
         self.connection.execute("PRAGMA synchronous=FULL")
         self.connection.executescript("""
             CREATE TABLE IF NOT EXISTS sessions (
-                id TEXT PRIMARY KEY, next_seq TEXT NOT NULL, ledger TEXT NOT NULL
+                id TEXT PRIMARY KEY, next_seq TEXT NOT NULL, ledger TEXT NOT NULL,
+                ended INTEGER NOT NULL DEFAULT 0
             );
             CREATE TABLE IF NOT EXISTS replies (
                 session_id TEXT NOT NULL, seq TEXT NOT NULL, payload TEXT NOT NULL,
@@ -51,16 +50,23 @@ class Journal:
                 PRIMARY KEY (session_id, seq)
             ) WITHOUT ROWID;
         """)
-        events = defaultdict(list)
-        for session_id, payload in self.connection.execute(
-            "SELECT session_id, payload FROM replies ORDER BY session_id, length(seq), seq"
-        ):
-            events[session_id].append(json.loads(payload))
+        self.connection.execute(
+            "CREATE INDEX IF NOT EXISTS replies_recovery_order ON replies(session_id, length(seq), seq)"
+        )
+        self.migrate_completion_flag()
+        self.connection.execute(
+            "CREATE INDEX IF NOT EXISTS active_sessions ON sessions(id) WHERE ended = 0"
+        )
         sessions = [
-            (session_id, int(next_seq), Ledger(**json.loads(ledger)), events[session_id])
-            for session_id, next_seq, ledger in self.connection.execute(
-                "SELECT id, next_seq, ledger FROM sessions"
-            )
+            (session_id, int(next_seq), Ledger(**json.loads(ledger)), self.history(session_id), bool(ended))
+            for session_id, next_seq, ledger, ended in self.connection.execute("""
+                SELECT id, next_seq, ledger, ended FROM sessions WHERE ended = 0
+                UNION ALL
+                SELECT s.id, s.next_seq, s.ledger, s.ended
+                FROM (SELECT DISTINCT session_id FROM pending) AS p
+                JOIN sessions AS s ON s.id = p.session_id
+                WHERE s.ended = 1
+            """)
         ]
         pending = []
         monotonic_offset = time.monotonic() - time.time()
@@ -70,6 +76,26 @@ class Journal:
             arrival = monotonic if self.boot_id and self.boot_id == boot_id else utc + monotonic_offset
             pending.append((session_id, payload, arrival))
         return sessions, pending
+
+    def migrate_completion_flag(self):
+        if any(row[1] == "ended" for row in self.connection.execute("PRAGMA table_info(sessions)")):
+            return
+        with self.connection:
+            self.connection.execute("BEGIN IMMEDIATE")
+            self.connection.execute("ALTER TABLE sessions ADD COLUMN ended INTEGER NOT NULL DEFAULT 0")
+            self.connection.execute("""
+                UPDATE sessions SET ended = 1
+                WHERE (
+                    SELECT json_extract(payload, '$.type') FROM replies
+                    WHERE session_id = sessions.id ORDER BY length(seq) DESC, seq DESC LIMIT 1
+                ) = 'SESSION_END'
+            """)
+
+    def history(self, session_id):
+        rows = self.connection.execute(
+            "SELECT payload FROM replies WHERE session_id = ? ORDER BY length(seq), seq", (session_id,)
+        )
+        return [json.loads(payload) for (payload,) in rows]
 
     def admit(self, session_id, seq, payload, monotonic, utc):
         with self.connection:
@@ -88,7 +114,20 @@ class Journal:
         payload, status, body = row
         return payload, Reply(status, json.loads(body))
 
-    def commit(self, session_id, seq, payload, ledger, reply):
+    def lookup_ended(self, session_id, seq, source=None, recipient=None):
+        row = self.connection.execute(
+            "SELECT next_seq, ledger FROM sessions WHERE id = ? AND ended = 1", (session_id,)
+        ).fetchone()
+        if row is None:
+            return None
+        next_seq, ledger = row
+        balances = json.loads(ledger)["balances"] if source is not None else {}
+        accounts_valid = (
+            (source is None or source in balances) and (recipient is None or recipient in balances)
+        )
+        return int(next_seq), accounts_valid, self.lookup(session_id, seq)
+
+    def commit(self, session_id, seq, payload, ledger, reply, ended):
         # A cursor jump and its first applied event are one durable transaction.
         with self.connection:
             self.connection.execute(
@@ -96,9 +135,10 @@ class Journal:
                 (session_id, str(seq), payload, reply.status, encode(reply.body)),
             )
             self.connection.execute("""
-                INSERT INTO sessions VALUES (?, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET next_seq=excluded.next_seq, ledger=excluded.ledger
-            """, (session_id, str(seq + 1), encode(asdict(ledger))))
+                INSERT INTO sessions (id, next_seq, ledger, ended) VALUES (?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    next_seq=excluded.next_seq, ledger=excluded.ledger, ended=excluded.ended
+            """, (session_id, str(seq + 1), encode(vars(ledger)), ended))
             self.connection.execute(
                 "DELETE FROM pending WHERE session_id = ? AND seq = ?", (session_id, str(seq))
             )

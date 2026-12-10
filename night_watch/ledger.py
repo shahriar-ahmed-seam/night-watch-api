@@ -1,7 +1,7 @@
 from copy import deepcopy
 from dataclasses import dataclass, field
 
-from .compiler import CompilationError, compile_ruleset
+from .compiler import CompilationError, compile_ruleset, ruleset_default
 from .evaluator import evaluate
 from .events import MONEY_IN, MONEY_OUT
 
@@ -38,7 +38,7 @@ def open_ledger(config):
         balances={row["account_id"]: row["balance"] for row in config["accounts"]},
         capacity=config["hold_capacity_per_hour"],
         gap_ms=config["gap_timeout_ms"],
-        default=config["rules"].get("default", {"decision": "APPROVE", "reason": "NONE"}),
+        default={"decision": "APPROVE", "reason": "NONE"},
     )
 
 
@@ -126,11 +126,14 @@ def transition(before, event, history, referenced=None):
     if kind in {"SESSION_START", "RULES_UPDATE"}:
         ruleset = event["config"]["rules"] if kind == "SESSION_START" else event["rules"]
         try:
+            default = ruleset_default(ruleset)
+            if kind == "SESSION_START":
+                ledger.default = default
             program = compile_ruleset(ruleset)
         except CompilationError:
             return ledger, error("COMPILATION_FAILED", 422)
         ledger.program = program
-        ledger.default = ruleset["default"]
+        ledger.default = default
     elif kind == "ANALYST_VERDICT":
         resolve_verdict(ledger, event, referenced)
     elif kind in MONEY_IN | MONEY_OUT:

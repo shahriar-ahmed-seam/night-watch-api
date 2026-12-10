@@ -5,26 +5,17 @@ import re
 from functools import lru_cache
 
 from .evaluator import dependencies
+from .rule_contract import SPOKEN_REASONS, CompilationError, validate_outcome, validate_rule
 
 
-class CompilationError(ValueError):
-    pass
-
-
-REASONS = {
-    "account takeover": "ACCOUNT_TAKEOVER",
-    "mule activity": "MULE_ACTIVITY",
-    "social engineering scam": "SOCIAL_ENGINEERING_SCAM",
-    "card testing": "CARD_TESTING",
-    "dormant reactivation": "DORMANT_REACTIVATION",
-    "no fraud reason": "NONE",
-}
 OUTCOME = re.compile(
     r"(?P<decision>approve|hold|decline) it(?: for the analysts)? "
-    r"(?:as (?:an? )?|with )(?P<reason>" + "|".join(REASONS) + r")"
+    r"(?:as (?:an? )?|with )(?P<reason>" + "|".join(SPOKEN_REASONS) + r")"
     r"(?P<freeze>(?:,| and) freeze the account)?"
 )
-STOP = re.compile(r"(?:[,.]?\s+(?:and |once that matches, )?)(don't check any further rules|keep checking the rest)[.]?$")
+STOP_WORDS = r"(don't check any further rules|keep checking the rest)"
+STOP = re.compile(r"(?:[,.]?\s+(?:and |once that matches, )?)" + STOP_WORDS + r"[.]?$")
+LEADING_STOP = re.compile(r",?\s+(?:and )?" + STOP_WORDS + r"(?=\s+when\s)")
 QUOTED = re.compile(r'"(?:[^"\\]|\\.)*"')
 NUMBER = r"(?P<number>-?[0-9]+)"
 BOUND = r"(?:(?P<before>at_least|no_more_than|more_than|less_than) )?" + NUMBER
@@ -123,9 +114,11 @@ def condition(text, literals):
     if text == "all of an empty list of conditions are met, which is always true":
         return {"all": []}
     if text.startswith("either "):
-        alternatives = text.removeprefix("either ").split(" or ")
+        group, separator, following = text.removeprefix("either ").partition(", and ")
+        alternatives = group.split(" or ")
         if len(alternatives) == 2:
-            return {"any": [condition(part, literals) for part in alternatives]}
+            node = {"any": [condition(part, literals) for part in alternatives]}
+            return {"all": [node, condition(following, literals)]} if separator else node
         raise CompilationError("Unsupported either group")
     if text.startswith("any one of these: "):
         return {"any": [
@@ -159,19 +152,25 @@ def compile_text(spoken):
 
     text = " ".join(QUOTED.sub(shield, spoken).lower().replace("’", "'").split())
     stop = STOP.search(text)
-    if not stop:
-        raise CompilationError("Missing stop instruction")
-    clause = text[:stop.start()].strip(" ,.")
+    clause = text[:stop.start()].strip(" ,.") if stop else text
     outcome = OUTCOME.match(clause)
     if outcome:
+        condition_start = outcome.end()
+        if stop is None:
+            stop = LEADING_STOP.match(clause, condition_start)
+            if stop is None:
+                raise CompilationError("Missing stop instruction")
+            condition_start = stop.end()
         prefix = re.match(
             r"\s+when\s+(?:(?:three|four|five|[0-9]+) things(?: come together)?:\s*)?",
-            clause[outcome.end():],
+            clause[condition_start:],
         )
         if not prefix:
             raise CompilationError("Missing condition after outcome")
-        when = clause[outcome.end() + prefix.end():]
+        when = clause[condition_start + prefix.end():]
     else:
+        if stop is None:
+            raise CompilationError("Missing stop instruction")
         outcome = OUTCOME.search(clause)
         if not outcome or not clause.startswith("if ") or outcome.end() != len(clause):
             raise CompilationError("Unsupported outcome")
@@ -188,21 +187,44 @@ def compile_text(spoken):
         "when": condition(when, literals),
         "then": {
             "decision": outcome["decision"].upper(),
-            "reason": REASONS[outcome["reason"]],
+            "reason": SPOKEN_REASONS[outcome["reason"]],
             "freeze": outcome["freeze"] is not None,
         },
         "stop": stop[1] == "don't check any further rules",
     }
 
 
-def compile_ruleset(ruleset):
+def compile_ruleset(ruleset, *, translate=None):
+    translate = compile_text if translate is None else translate
     try:
-        enabled = sorted(
-            (rule for rule in ruleset["rules"] if rule["enabled"]),
-            key=lambda rule: (rule["priority"], rule["id"]),
-        )
-        rules = [{"id": rule["id"], **compile_text(rule["text"])} for rule in enabled]
+        enabled = []
+        seen = set()
+        if not isinstance(ruleset["rules"], list):
+            raise CompilationError("Expected a rules list")
+        for rule in ruleset["rules"]:
+            active = rule["enabled"]
+            if type(active) is not bool:
+                raise CompilationError("The enabled flag must be boolean")
+            if not active:
+                continue
+            rule_id, priority, text = rule["id"], rule["priority"], rule["text"]
+            if not isinstance(rule_id, str) or type(priority) is not int or not isinstance(text, str):
+                raise CompilationError("Invalid enabled rule metadata")
+            if rule_id in seen:
+                raise CompilationError("Duplicate enabled rule ID")
+            seen.add(rule_id)
+            enabled.append((priority, rule_id, text))
+        rules = [
+            {"id": rule_id, **validate_rule(translate(text))}
+            for _, rule_id, text in sorted(enabled)
+        ]
         keys = sorted({key for rule in rules for key in dependencies(rule["when"])})
         return {"rules": rules, "keys": keys}
-    except (KeyError, TypeError, RecursionError) as exc:
+    except CompilationError:
+        raise
+    except (KeyError, TypeError, ValueError, RecursionError) as exc:
         raise CompilationError("Malformed or unsupported ruleset") from exc
+
+
+def ruleset_default(ruleset):
+    return validate_outcome(ruleset.get("default"))

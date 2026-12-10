@@ -11,7 +11,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import ProxyHandler, Request, build_opener
 
 from night_watch.backup import backup
 
@@ -53,6 +53,7 @@ class HttpIntegration(unittest.TestCase):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.database = Path(self.directory.name) / "test.sqlite3"
+        self.opener = build_opener(ProxyHandler({}))
         self.launch()
 
     def launch(self):
@@ -89,7 +90,7 @@ class HttpIntegration(unittest.TestCase):
             request = Request(self.url + "/decide", data=raw,
                               headers={"Content-Type": "application/json"})
         try:
-            response = urlopen(request, timeout=5)
+            response = self.opener.open(request, timeout=5)
         except HTTPError as exc:
             response = exc
         with response:
@@ -128,6 +129,44 @@ class HttpIntegration(unittest.TestCase):
         self.launch()
         self.assertEqual(self.request(payment), original)
         self.assert_approved(self.request(bill("debit", 4, 30)), 0)
+
+    def test_archived_session_replies_and_skips_survive_restart(self):
+        self.assertEqual(self.request(start("archive", gap_ms=150))[0], 200)
+        skipped = bill("archive", 2)
+        paid = bill("archive", 3)
+        original = self.request(paid)
+        self.assert_approved(original, 30)
+        end = event("archive", 4, "SESSION_END")
+        self.assertEqual(self.request(end)[0], 200)
+        with sqlite3.connect(self.database) as database:
+            self.assertEqual(database.execute(
+                "SELECT ended FROM sessions WHERE id = 'archive'"
+            ).fetchone(), (1,))
+        for restart in (False, True):
+            if restart:
+                self.stop(self.process)
+                self.launch()
+            self.assertEqual(self.request(paid), original)
+            self.assertEqual(self.request(skipped), (409, {"error": "STALE_SEQ"}))
+            self.assertEqual(self.request(bill("archive", 3, 20)), (409, {"error": "PAYLOAD_MISMATCH"}))
+            self.assertEqual(self.request(bill("archive", 5)), (400, {"error": "INVALID_FIELD"}))
+
+    def test_sequence_one_error_precedence(self):
+        login = event("slot-one", 1, "LOGIN", customer=CUSTOMER, geo="Dhaka",
+                      device_id="D-1", success=False)
+        self.assertEqual(self.request(login), (400, {"error": "UNKNOWN_SESSION"}))
+        self.assertEqual(self.request(start("slot-one"))[0], 200)
+        self.assertEqual(self.request(login), (409, {"error": "PAYLOAD_MISMATCH"}))
+        self.assertEqual(self.request({**start("slot-one"), "seq": 2}), (400, {"error": "INVALID_FIELD"}))
+
+    def test_invalid_text_and_missing_default_do_not_brick_session(self):
+        self.assertEqual(self.request(start("\ud800")), (400, {"error": "INVALID_FIELD"}))
+        setup = start("bad-default")
+        setup["config"]["rules"].pop("default")
+        expected = (422, {"error": "COMPILATION_FAILED"})
+        self.assertEqual(self.request(setup), expected)
+        self.assertEqual(self.request(setup), expected)
+        self.assert_approved(self.request(bill("bad-default", 2)), 30)
 
     def test_online_backup_restores_balance_and_reply(self):
         self.assertEqual(self.request(start("backup"))[0], 200)

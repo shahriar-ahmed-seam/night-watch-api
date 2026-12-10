@@ -1,0 +1,389 @@
+{
+  "cases": [
+    {
+      "name": "leading-stop",
+      "text": "Decline it as card testing and freeze the account, and don't check any further rules when the amount is more than 7000 Taka.",
+      "expected": {
+        "when": {
+          "fact": "event.amount",
+          "op": "gt",
+          "value": 7000
+        },
+        "then": {
+          "decision": "DECLINE",
+          "reason": "CARD_TESTING",
+          "freeze": true
+        },
+        "stop": true
+      },
+      "witnesses": [
+        {
+          "facts": {
+            "event.amount": 7000
+          },
+          "matches": false
+        },
+        {
+          "facts": {
+            "event.amount": 7001
+          },
+          "matches": true
+        }
+      ]
+    },
+    {
+      "name": "outer-conjunction",
+      "text": "If either the amount is more than 50 Taka or the amount is less than 4 Taka, and the available balance is more than 20 Taka, hold it as card testing, and keep checking the rest.",
+      "expected": {
+        "when": {
+          "all": [
+            {
+              "any": [
+                {
+                  "fact": "event.amount",
+                  "op": "gt",
+                  "value": 50
+                },
+                {
+                  "fact": "event.amount",
+                  "op": "lt",
+                  "value": 4
+                }
+              ]
+            },
+            {
+              "fact": "account.balance",
+              "op": "gt",
+              "value": 20
+            }
+          ]
+        },
+        "then": {
+          "decision": "HOLD",
+          "reason": "CARD_TESTING",
+          "freeze": false
+        },
+        "stop": false
+      },
+      "witnesses": [
+        {
+          "facts": {
+            "event.amount": 51,
+            "account.balance": 20
+          },
+          "matches": false
+        },
+        {
+          "facts": {
+            "event.amount": 51,
+            "account.balance": 21
+          },
+          "matches": true
+        },
+        {
+          "facts": {
+            "event.amount": 3,
+            "account.balance": 21
+          },
+          "matches": true
+        },
+        {
+          "facts": {
+            "event.amount": 50,
+            "account.balance": 99
+          },
+          "matches": false
+        }
+      ]
+    },
+    {
+      "name": "literal-punctuation",
+      "text": "If the memo is equal to \"  বিকাশ AND Cash, or টাকা  \", approve it with no fraud reason, and keep checking the rest.",
+      "expected": {
+        "when": {
+          "fact": "event.memo",
+          "op": "eq",
+          "value": "  বিকাশ AND Cash, or টাকা  "
+        },
+        "then": {
+          "decision": "APPROVE",
+          "reason": "NONE",
+          "freeze": false
+        },
+        "stop": false
+      },
+      "witnesses": [
+        {
+          "facts": {
+            "event.memo": "  বিকাশ AND Cash, or টাকা  "
+          },
+          "matches": true
+        },
+        {
+          "facts": {
+            "event.memo": "বিকাশ AND Cash, or টাকা"
+          },
+          "matches": false
+        },
+        {
+          "facts": {
+            "event.memo": "  বিকাশ and Cash, or টাকা  "
+          },
+          "matches": false
+        },
+        {
+          "facts": {},
+          "matches": false
+        }
+      ]
+    },
+    {
+      "name": "undefined-window",
+      "text": "If the account has already sent 1 or more outgoing payments (transfers, MFS cash-outs, card payments or bill payments) in the 17 minutes before this event, hold it as mule activity, and keep checking the rest.",
+      "expected": {
+        "when": {
+          "fact": "f.out_count_17m",
+          "op": "gte",
+          "value": 1
+        },
+        "then": {
+          "decision": "HOLD",
+          "reason": "MULE_ACTIVITY",
+          "freeze": false
+        },
+        "stop": false
+      },
+      "witnesses": [
+        {
+          "facts": {
+            "f.out_count_15m": 4,
+            "f.out_count_20m": 4
+          },
+          "matches": false
+        },
+        {
+          "facts": {
+            "f.out_count_17m": 1
+          },
+          "matches": true
+        }
+      ]
+    },
+    {
+      "name": "negated-missing",
+      "text": "If it is not the case that the risk score is missing or null, approve it with no fraud reason, and keep checking the rest.",
+      "expected": {
+        "when": {
+          "not": {
+            "fact": "unknown.risk_score",
+            "op": "is_missing",
+            "value": null
+          }
+        },
+        "then": {
+          "decision": "APPROVE",
+          "reason": "NONE",
+          "freeze": false
+        },
+        "stop": false
+      },
+      "witnesses": [
+        {
+          "facts": {},
+          "matches": false
+        },
+        {
+          "facts": {
+            "unknown.risk_score": 0
+          },
+          "matches": true
+        }
+      ]
+    },
+    {
+      "name": "inclusive-failed-login-boundary",
+      "text": "If the customer has failed to log in at least 2 times in the 25 minutes before this one, decline it as an account takeover, and don't check any further rules.",
+      "expected": {
+        "when": {
+          "fact": "f.failed_25m",
+          "op": "gte",
+          "value": 2
+        },
+        "then": {
+          "decision": "DECLINE",
+          "reason": "ACCOUNT_TAKEOVER",
+          "freeze": false
+        },
+        "stop": true
+      },
+      "witnesses": [
+        {
+          "facts": {
+            "f.failed_25m": 1
+          },
+          "matches": false
+        },
+        {
+          "facts": {
+            "f.failed_25m": 2
+          },
+          "matches": true
+        },
+        {
+          "facts": {
+            "f.failed_logins_25m": 2
+          },
+          "matches": false
+        }
+      ]
+    },
+    {
+      "name": "case-folded-memo-search",
+      "text": "If the memo contains any of these, ignoring case: \"বিকাশ\", \"Cash\", hold it for the analysts as mule activity and keep checking the rest.",
+      "expected": {
+        "when": {
+          "fact": "event.memo",
+          "op": "contains_any",
+          "value": [
+            "বিকাশ",
+            "Cash"
+          ]
+        },
+        "then": {
+          "decision": "HOLD",
+          "reason": "MULE_ACTIVITY",
+          "freeze": false
+        },
+        "stop": false
+      },
+      "witnesses": [
+        {
+          "facts": {
+            "event.memo": "SEND cAsH"
+          },
+          "matches": true
+        },
+        {
+          "facts": {
+            "event.memo": "বিকাশে দিন"
+          },
+          "matches": true
+        },
+        {
+          "facts": {
+            "event.memo": "টাকা"
+          },
+          "matches": false
+        },
+        {
+          "facts": {},
+          "matches": false
+        }
+      ]
+    },
+    {
+      "name": "single-item-exclusion",
+      "text": "If the merchant country is none of these: \"BD\", decline it as card testing, and don’t check any further rules.",
+      "expected": {
+        "when": {
+          "fact": "event.merchant.country",
+          "op": "not_in",
+          "value": [
+            "BD"
+          ]
+        },
+        "then": {
+          "decision": "DECLINE",
+          "reason": "CARD_TESTING",
+          "freeze": false
+        },
+        "stop": true
+      },
+      "witnesses": [
+        {
+          "facts": {
+            "event.merchant.country": "BD"
+          },
+          "matches": false
+        },
+        {
+          "facts": {
+            "event.merchant.country": "GB"
+          },
+          "matches": true
+        },
+        {
+          "facts": {},
+          "matches": false
+        }
+      ]
+    },
+    {
+      "name": "named-number-versus-boolean",
+      "text": "If whether the payee is new equals the number 1, hold it as mule activity, and keep checking the rest.",
+      "expected": {
+        "when": {
+          "fact": "counterparty.is_new",
+          "op": "eq",
+          "value": 1
+        },
+        "then": {
+          "decision": "HOLD",
+          "reason": "MULE_ACTIVITY",
+          "freeze": false
+        },
+        "stop": false
+      },
+      "witnesses": [
+        {
+          "facts": {
+            "counterparty.is_new": true
+          },
+          "matches": false
+        },
+        {
+          "facts": {
+            "counterparty.is_new": 1
+          },
+          "matches": true
+        },
+        {
+          "facts": {},
+          "matches": false
+        }
+      ]
+    },
+    {
+      "name": "current-event-inclusive-sum",
+      "text": "If the sum of the amounts of outgoing payments (transfers, MFS cash-outs, card payments or bill payments) from this account in the 30 minutes before this event, including this event, is at least 12000 Taka, hold it as mule activity, and keep checking the rest.",
+      "expected": {
+        "when": {
+          "fact": "f.out_sum_30m_inc",
+          "op": "gte",
+          "value": 12000
+        },
+        "then": {
+          "decision": "HOLD",
+          "reason": "MULE_ACTIVITY",
+          "freeze": false
+        },
+        "stop": false
+      },
+      "witnesses": [
+        {
+          "facts": {
+            "f.out_sum_30m_inc": 12000,
+            "f.out_sum_30m": 0
+          },
+          "matches": true
+        },
+        {
+          "facts": {
+            "f.out_sum_30m_inc": 11999
+          },
+          "matches": false
+        }
+      ]
+    }
+  ]
+}

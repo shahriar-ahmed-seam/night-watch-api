@@ -7,6 +7,9 @@ class InvalidEvent(ValueError):
     pass
 
 
+SURROGATE = re.compile("[\ud800-\udfff]")
+
+
 def timestamp(value):
     if type(value) is not str or not re.fullmatch(
         r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\+06:00", value
@@ -62,7 +65,9 @@ def checked(value, rule):
         return [checked(item, rule[0]) for item in value]
     if isinstance(rule, tuple):
         valid = type(value) is str and value in rule
-    elif rule in (str, int, bool, dict):
+    elif rule is str:
+        valid = type(value) is str and SURROGATE.search(value) is None
+    elif rule in (int, bool, dict):
         valid = type(value) is rule
     else:
         valid = bool(rule(value))
@@ -141,9 +146,12 @@ def validate(raw):
     kind = envelope["type"]
     if kind not in EVENTS:
         raise InvalidEvent("UNKNOWN_TYPE")
-    if envelope["received_at"] < envelope["ts"] or (kind == "SESSION_START") != (envelope["seq"] == 1):
+    if envelope["received_at"] < envelope["ts"] or (kind == "SESSION_START" and envelope["seq"] != 1):
         raise InvalidEvent("INVALID_FIELD")
-    return {**envelope, **project(value, EVENTS[kind])}
+    fields = project(value, EVENTS[kind])
+    if kind == "SESSION_START" and fields["config"]["night_end"] < fields["config"]["night_start"]:
+        raise InvalidEvent("INVALID_FIELD")
+    return {**envelope, **fields}
 
 
 def encode(value):
