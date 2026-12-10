@@ -290,6 +290,27 @@ ENUM_WORDS = [
 ]
 
 
+def undefined_window_name(attributes):
+    """Name a known feature family read over a window the table does not define.
+
+    "outgoing payments in the 17 minutes before" becomes ``f.out_count_17m``: the
+    family whose other attributes match, with the most defined windows. The name is
+    still undefined, so it evaluates as missing and is never reported.
+    """
+    kind, measured, types, key, window, include, filter_label = attributes
+    if window is None:
+        return None
+    families = {}
+    for (k, m, t, g, w, i, f), name in SIGNATURES.items():
+        if (k, m, t, g, i, f) == (kind, measured, types, key, include, filter_label) and w is not None:
+            stem = re.sub(r"_[0-9]+m(?=$|_)", "_{N}m", name)
+            families[stem] = families.get(stem, 0) + 1
+    if not families:
+        return None
+    stem = max(sorted(families), key=families.get)
+    return stem.replace("{N}", str(window))
+
+
 def strip_subject(text):
     text = text.strip(" ,.")
     return re.sub(r"^(?:whether |the |its |this |it's )+", "", text)
@@ -307,6 +328,9 @@ def bind(subject):
         key = SIGNATURES.get(attributes)
         if key is not None:
             return key
+        family = undefined_window_name(attributes)
+        if family is not None:
+            return family
     name = re.sub(r"[^a-z0-9]+", "_", text).strip("_")[:60] or "phrase"
     return f"unknown.{name}"
 

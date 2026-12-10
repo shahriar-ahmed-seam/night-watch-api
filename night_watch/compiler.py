@@ -55,6 +55,7 @@ FOUR_BARE = re.compile(
     r"(?:an? )?transfers?, (?:an? )?(?:mfs )?cash[- ]?outs?, (?:an? )?card payments?,? (?:or|and) "
     r"(?:an? )?bill payments?"
 )
+BANGLA_DIGITS = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
 WORD_NUMBERS = {"two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8}
 LIST_INTRO = re.compile(
     r"(?P<kind>all of these|all of the following|each of these|every one of these|all these|"
@@ -406,12 +407,29 @@ def compile_text(spoken):
     text = spoken.replace("“", '"').replace("”", '"')
     text = QUOTED.sub(shield, text)
     text = text.lower().replace("’", "'").replace("‘", "'")
+    # Outside quotes only (literals are already shielded): Bangla digits and units.
+    text = text.translate(BANGLA_DIGITS)
+    text = re.sub(r"(?<=[0-9]) ?(?:টাকা|tk\.?)(?=\W|$)", " taka", text)
+    text = re.sub(r"(?<=[0-9]) ?মিনিট(?=\W|$)", " minutes", text)
     text = " ".join(text.split())
     condition, outcome, stop = split_outcome(text)
     tree = Parser(literals).parse(normalise(condition))
     if tree is None:
         raise CompilationError("Unsupported condition")
-    return {"when": tree, "then": outcome, "stop": stop}
+    return {"when": flatten(tree), "then": outcome, "stop": stop}
+
+
+def flatten(node):
+    """Merge directly nested groups of the same kind; meaning is unchanged, depth shrinks."""
+    if "not" in node:
+        return {"not": flatten(node["not"])}
+    for kind in ("all", "any"):
+        if kind in node:
+            children = []
+            for child in map(flatten, node[kind]):
+                children.extend(child[kind] if kind in child else [child])
+            return {kind: children}
+    return node
 
 
 def compile_ruleset(ruleset):

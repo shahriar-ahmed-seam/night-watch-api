@@ -117,10 +117,15 @@ class VocabularyTests(unittest.TestCase):
                 with self.subTest(phrase=phrase):
                     self.assertEqual(bind(phrase), keyword)
 
-    def test_undefined_concepts_stay_unknown(self):
+    def test_undefined_concepts_stay_undefined(self):
+        defined = EVENT_FACTS | BUILTINS | {f"f.{name}" for name in FEATURES}
         for phrase in UNKNOWN_PHRASES:
             with self.subTest(phrase=phrase):
-                self.assertTrue(bind(phrase).startswith("unknown."), bind(phrase))
+                self.assertNotIn(bind(phrase), defined)
+
+    def test_undefined_window_keeps_family_name(self):
+        self.assertEqual(bind(UNKNOWN_PHRASES[1]), "f.out_count_12m")
+        self.assertEqual(bind(UNKNOWN_PHRASES[2]), "f.failed_logins_17m")
 
     def test_enum_words(self):
         self.assertEqual(bind_enum("aged 60 or_more"), ("event.customer.age_band", "60+"))
